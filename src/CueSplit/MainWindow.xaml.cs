@@ -1,7 +1,9 @@
 using System.Collections.ObjectModel;
 using System.IO;
 using CueSplit.Core;
+using CueSplit.Core.Audio;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
@@ -12,6 +14,10 @@ namespace CueSplit;
 public sealed partial class MainWindow : Window
 {
     private readonly ObservableCollection<TrackItem> _tracks = [];
+    private string? _cuePath;
+    private string? _outputDirectory;
+    private CancellationTokenSource? _splitCts;
+    private bool _isSplitting;
 
     public MainWindow()
     {
@@ -19,13 +25,18 @@ public sealed partial class MainWindow : Window
 
         Title = "cuesplit";
         SystemBackdrop = new MicaBackdrop();
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(1040, 760));
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(1080, 820));
 
         TracksList.ItemsSource = _tracks;
     }
 
     private async void OpenButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_isSplitting)
+        {
+            return;
+        }
+
         FileOpenPicker picker = new()
         {
             SuggestedStartLocation = PickerLocationId.MusicLibrary,
@@ -46,13 +57,13 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError(ex.Message);
+            ShowMessage(InfoBarSeverity.Error, "Could not open the cue sheet", ex.Message);
         }
     }
 
     private void Root_DragOver(object sender, DragEventArgs e)
     {
-        if (e.DataView.Contains(StandardDataFormats.StorageItems))
+        if (!_isSplitting && e.DataView.Contains(StandardDataFormats.StorageItems))
         {
             e.AcceptedOperation = DataPackageOperation.Copy;
         }
@@ -60,7 +71,7 @@ public sealed partial class MainWindow : Window
 
     private async void Root_Drop(object sender, DragEventArgs e)
     {
-        if (!e.DataView.Contains(StandardDataFormats.StorageItems))
+        if (_isSplitting || !e.DataView.Contains(StandardDataFormats.StorageItems))
         {
             return;
         }
@@ -72,7 +83,7 @@ public sealed partial class MainWindow : Window
 
         if (cueFile is null)
         {
-            ShowError("Drop a .cue file to open it.");
+            ShowMessage(InfoBarSeverity.Error, "Could not open the cue sheet", "Drop a .cue file to open it.");
             return;
         }
 
@@ -82,6 +93,11 @@ public sealed partial class MainWindow : Window
     /// <summary>Parses a cue sheet and shows its tracks. Parse errors are surfaced in the error banner.</summary>
     public void OpenCueSheet(string path)
     {
+        if (_isSplitting)
+        {
+            return;
+        }
+
         CueSheet sheet;
         try
         {
@@ -89,10 +105,11 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is CueParseException or IOException or UnauthorizedAccessException)
         {
-            ShowError(ex.Message);
+            ShowMessage(InfoBarSeverity.Error, "Could not open the cue sheet", ex.Message);
             return;
         }
 
+        _cuePath = Path.GetFullPath(path);
         _tracks.Clear();
         foreach (CueTrack track in sheet.Tracks)
         {
@@ -110,6 +127,13 @@ public sealed partial class MainWindow : Window
         TrackCountText.Text = sheet.TrackCount == 1 ? "1 track" : $"{sheet.TrackCount} tracks";
         SourceFileText.Text = string.Join(", ", sheet.Files.Select(f => f.Name));
 
+        SetDefaultOutputDirectory(albumTitle);
+
+        SplitProgressBar.Value = 0;
+        SplitProgressBar.Visibility = Visibility.Collapsed;
+        CancelButton.Visibility = Visibility.Collapsed;
+        SplitButton.IsEnabled = true;
+
         ErrorBar.IsOpen = false;
         EmptyState.Visibility = Visibility.Collapsed;
         LoadedState.Visibility = Visibility.Visible;
@@ -117,10 +141,232 @@ public sealed partial class MainWindow : Window
         Title = $"{albumTitle} — cuesplit";
     }
 
-    private void ShowError(string message)
+    private void SetDefaultOutputDirectory(string albumTitle)
     {
+        string cueDirectory = Path.GetDirectoryName(_cuePath!) ?? Environment.CurrentDirectory;
+        string baseName = TrackFileNameBuilder.Sanitize(albumTitle + " - tracks");
+        if (string.IsNullOrWhiteSpace(baseName))
+        {
+            baseName = "tracks";
+        }
+
+        _outputDirectory = Path.Combine(cueDirectory, baseName);
+        OutputFolderBox.Text = _outputDirectory;
+    }
+
+    private async void BrowseButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isSplitting)
+        {
+            return;
+        }
+
+        FolderPicker picker = new()
+        {
+            SuggestedStartLocation = PickerLocationId.MusicLibrary,
+        };
+        picker.FileTypeFilter.Add("*");
+
+        IntPtr hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+
+        try
+        {
+            StorageFolder? folder = await picker.PickSingleFolderAsync();
+            if (folder is not null)
+            {
+                _outputDirectory = folder.Path;
+                OutputFolderBox.Text = folder.Path;
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowMessage(InfoBarSeverity.Error, "Could not choose the output folder", ex.Message);
+        }
+    }
+
+    private async void SplitButton_Click(object sender, RoutedEventArgs e)
+    {
+        await StartSplitAsync();
+    }
+
+    private void CancelButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_splitCts is { IsCancellationRequested: false })
+        {
+            CancelButton.IsEnabled = false;
+            StatusText.Text = "Cancelling…";
+            _splitCts.Cancel();
+        }
+    }
+
+    private async Task StartSplitAsync()
+    {
+        if (_isSplitting || _cuePath is null)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_outputDirectory))
+        {
+            ShowMessage(InfoBarSeverity.Error, "Could not split the album", "Choose an output folder first.");
+            return;
+        }
+
+        SplitOptions options = new(
+            OutputDirectory: _outputDirectory,
+            Pregap: PregapCombo.SelectedIndex switch
+            {
+                1 => PregapHandling.PrependToNextTrack,
+                2 => PregapHandling.RemoveGaps,
+                _ => PregapHandling.AppendToPreviousTrack,
+            },
+            NameTemplate: null,
+            OverwriteExisting: OverwriteCheck.IsChecked == true);
+
+        // Managed PCM handling comes first; ffmpeg handles everything else when it is installed.
+        List<IAudioSplitter> splitters = [new PcmAudioSplitter()];
+        FfmpegTools? ffmpeg = FfmpegLocator.Locate();
+        if (ffmpeg is not null)
+        {
+            splitters.Add(new FfmpegAudioSplitter(ffmpeg));
+        }
+
+        SplitService service = new(splitters);
+        using CancellationTokenSource cts = new();
+        _splitCts = cts;
+
+        ErrorBar.IsOpen = false;
+        SetBusy(true);
+        SplitProgressBar.Value = 0;
+        SplitProgressBar.Visibility = Visibility.Visible;
+        foreach (TrackItem track in _tracks)
+        {
+            track.Status = track.IsAudio ? "Queued" : "Data track — skipped";
+        }
+
+        StatusText.Text = "Starting split…";
+
+        // Progress<T> is created on the UI thread, so its callbacks are marshalled back to the UI thread.
+        IProgress<SplitProgress> progress = new Progress<SplitProgress>(OnSplitProgress);
+
+        try
+        {
+            SplitResult result = await Task.Run(() => service.SplitAsync(_cuePath, options, progress, cts.Token));
+
+            ApplyFinalStatuses(result);
+            SplitProgressBar.Value = 100;
+
+            if (result.Succeeded)
+            {
+                string message = result.Tracks.Count == 1 ? "Wrote 1 track" : $"Wrote all {result.Tracks.Count} tracks";
+                StatusText.Text = $"{message} to {options.OutputDirectory}";
+            }
+            else
+            {
+                StatusText.Text = $"Wrote {result.SucceededCount} of {result.Tracks.Count} tracks to {options.OutputDirectory}";
+                string details = string.Join(
+                    Environment.NewLine,
+                    result.Failures.Take(6).Select(f => $"Track {f.TrackNumber:00} ({f.Title}): {f.Error}"));
+                if (result.FailedCount > 6)
+                {
+                    details += Environment.NewLine + $"…and {result.FailedCount - 6} more.";
+                }
+
+                ShowMessage(InfoBarSeverity.Warning, $"{result.FailedCount} of {result.Tracks.Count} tracks could not be written", details);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            foreach (TrackItem track in _tracks)
+            {
+                if (track.IsAudio && track.Status is not ("Done" or "Failed"))
+                {
+                    track.Status = "Cancelled";
+                }
+            }
+
+            SplitProgressBar.Visibility = Visibility.Collapsed;
+            StatusText.Text = "Split cancelled.";
+        }
+        catch (Exception ex) when (ex is CueParseException or AudioSplitException or IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            foreach (TrackItem track in _tracks)
+            {
+                if (track.IsAudio && track.Status is not ("Done" or "Failed" or "Cancelled"))
+                {
+                    track.Status = "Not written";
+                }
+            }
+
+            SplitProgressBar.Visibility = Visibility.Collapsed;
+            StatusText.Text = "Split failed — nothing was written.";
+            ShowMessage(InfoBarSeverity.Error, "Could not split the album", ex.Message);
+        }
+        catch (Exception ex)
+        {
+            SplitProgressBar.Visibility = Visibility.Collapsed;
+            StatusText.Text = "Split failed — nothing was written.";
+            ShowMessage(InfoBarSeverity.Error, "Could not split the album", ex.Message);
+        }
+        finally
+        {
+            _splitCts = null;
+            SetBusy(false);
+        }
+    }
+
+    private void OnSplitProgress(SplitProgress progress)
+    {
+        if (!_isSplitting)
+        {
+            return;
+        }
+
+        TrackItem? track = _tracks.FirstOrDefault(t => t.TrackNumber == progress.CurrentTrack.TrackNumber);
+        if (track is not null && progress.TrackFraction < 1)
+        {
+            track.Status = progress.TrackFraction > 0 ? "Splitting…" : "Starting…";
+        }
+
+        SplitProgressBar.Value = progress.OverallFraction * 100;
+        StatusText.Text = $"Splitting track {progress.CurrentTrack.TrackNumber:00} ({progress.CompletedTracks + 1} of {progress.TotalTracks})…";
+    }
+
+    private void ApplyFinalStatuses(SplitResult result)
+    {
+        Dictionary<int, SplitTrackResult> byTrack = result.Tracks.ToDictionary(t => t.TrackNumber);
+        foreach (TrackItem track in _tracks)
+        {
+            if (!track.IsAudio)
+            {
+                continue;
+            }
+
+            if (byTrack.TryGetValue(track.TrackNumber, out SplitTrackResult? outcome))
+            {
+                track.Status = outcome.Succeeded ? "Done" : "Failed";
+            }
+        }
+    }
+
+    private void SetBusy(bool busy)
+    {
+        _isSplitting = busy;
+        OpenButton.IsEnabled = !busy;
+        BrowseButton.IsEnabled = !busy;
+        SplitButton.IsEnabled = !busy;
+        PregapCombo.IsEnabled = !busy;
+        OverwriteCheck.IsEnabled = !busy;
+        CancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        CancelButton.IsEnabled = busy;
+    }
+
+    private void ShowMessage(InfoBarSeverity severity, string title, string message)
+    {
+        ErrorBar.Severity = severity;
+        ErrorBar.Title = title;
         ErrorBar.Message = message;
         ErrorBar.IsOpen = true;
-        StatusText.Text = "Ready";
     }
 }
