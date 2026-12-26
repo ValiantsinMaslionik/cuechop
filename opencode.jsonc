@@ -1,0 +1,9 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // Pin a model for this project instead of inheriting your global one, e.g.:
+  // "model": "opencode/deepseek-v4.1-flash-free",
+
+  // Format files after OpenCode writes or edits them.
+  "formatter": true,
+}
