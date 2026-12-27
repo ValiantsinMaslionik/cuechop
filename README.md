@@ -12,7 +12,13 @@ cuesplit is a free, open-source cue sheet splitter for Windows 10 and 11. It rea
 
 ## Download
 
-Open latest build on [this page](https://github.com/ValiantsinMaslionik/cuesplit/actions/workflows/publish.yml) and download attached archive.
+Every published build is available as a GitHub Release tagged `vYYMM.NN`. Open the [Releases page](https://github.com/ValiantsinMaslionik/cuesplit/releases/latest), choose the latest release, and download the `CueSplit-YYMM.NN-win-x64.zip` asset. The archive contains a single self-contained `CueSplit.exe` — extract it anywhere and run it; no installer or .NET runtime is needed.
+
+You can also download the latest release from the command line with the [GitHub CLI](https://cli.github.com):
+
+```powershell
+gh release download --repo ValiantsinMaslionik/cuesplit --pattern "CueSplit-*-win-x64.zip"
+```
 
 ## Requirements
 

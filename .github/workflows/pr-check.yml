@@ -15,8 +15,35 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Docs-only pull requests (markdown, text, config outside src, etc.) skip the
+      # build and tests below. The job still runs and succeeds so the required
+      # pr-check status is reported on every pull request.
+      - name: Detect code changes
+        id: changes
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          $changed = @(git diff --name-only "$env:BASE_SHA...HEAD")
+          $code = @($changed | Where-Object {
+            $_ -match '^(src|tests|\.github/workflows)/' -or
+            $_ -match '\.(slnx|sln|csproj|props|targets)$' -or
+            $_ -match '(^|/)(global\.json|nuget\.config)$'
+          })
+          if ($code.Count -gt 0) {
+            "code=true" >> $env:GITHUB_OUTPUT
+            Write-Host "Code changes detected:"
+            $code | ForEach-Object { Write-Host "  $_" }
+          } else {
+            "code=false" >> $env:GITHUB_OUTPUT
+            Write-Host "No code changes detected; skipping build and tests."
+          }
 
       - name: Set up .NET 10
+        if: steps.changes.outputs.code == 'true'
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
@@ -25,11 +52,23 @@ jobs:
       # discoverable; FfmpegLocator also reads the machine PATH from the
       # registry, so a stale process PATH still finds the chocolatey install.
       - name: Install ffmpeg (for backend integration tests)
+        if: steps.changes.outputs.code == 'true'
         shell: powershell
         run: choco install ffmpeg -y --no-progress
 
       - name: Build (Release)
+        if: steps.changes.outputs.code == 'true'
         run: dotnet build CueSplit.slnx -c Release
 
       - name: Test (Release)
+        if: steps.changes.outputs.code == 'true'
         run: dotnet test CueSplit.slnx -c Release --no-build
+
+      - name: Run UI smoke tests
+        if: steps.changes.outputs.code == 'true'
+        shell: pwsh
+        run: |
+          $ffmpegDir = Split-Path (Get-Command ffmpeg.exe).Source
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/UiSmoke/run-ui-smoke.ps1 `
+            -Exe src/CueSplit/bin/Release/net10.0-windows10.0.19041.0/win-x64/CueSplit.exe `
+            -FfmpegDir $ffmpegDir

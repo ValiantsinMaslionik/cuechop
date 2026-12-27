@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   actions: read
 
 jobs:
@@ -59,3 +59,17 @@ jobs:
         with:
           name: CueSplit-${{ steps.version.outputs.build }}-win-x64
           path: src/CueSplit/bin/publish/CueSplit-${{ steps.version.outputs.build }}-win-x64.zip
+
+      # Publish the build as a GitHub Release, tagged v<build>, with the zip attached.
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $build = '${{ steps.version.outputs.build }}'
+          gh release create "v$build" `
+            "src/CueSplit/bin/publish/CueSplit-$build-win-x64.zip" `
+            --repo "$env:GITHUB_REPOSITORY" `
+            --target "$env:GITHUB_SHA" `
+            --title "CueSplit $build" `
+            --generate-notes

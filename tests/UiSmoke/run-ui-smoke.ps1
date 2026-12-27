@@ -608,6 +608,8 @@ Remove-Item $RecentStore -Force -ErrorAction SilentlyContinue
 try {
     if (-not (Test-Path $Exe)) { throw "CueSplit.exe not found: $Exe" }
     New-Item -ItemType Directory $WorkDir | Out-Null
+    # Resolve 8.3 short paths (e.g. RUNNER~1 in CI) so path assertions match the app's long paths.
+    $WorkDir = (Get-Item -LiteralPath $WorkDir).FullName
     Write-Output "Work dir: $WorkDir"
 
     Scenario-SingleCue (Join-Path $WorkDir 'single')
