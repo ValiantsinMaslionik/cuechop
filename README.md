@@ -12,25 +12,13 @@ cuesplit reads that sheet and splits the audio into separate track files — cle
 
 ## Download
 
-Builds are published on demand via the **Publish** workflow on the [Actions page](https://github.com/ValiantsinMaslionik/cuesplit/actions/workflows/publish.yml).
+Open latest build on [this page](https://github.com/ValiantsinMaslionik/cuesplit/actions/workflows/publish.yml) and download attached archive.
 
 1. Open the **Publish** workflow and press **Run workflow**.
 2. When the run finishes, download the `CueSplit-YYMM.NN-win-x64` artifact.
 3. Unzip it — inside is a single `CueSplit.exe`. Run it. Nothing to install.
 
-Build numbers look like `2612.04`: year, month, and the build's sequence number that month.
-
 ## Requirements
 
 - Windows 10 1809+ or Windows 11, x64. The app is self-contained — no runtimes to install.
 - Compressed formats (FLAC, MP3, AAC, Opus, …) need [ffmpeg](https://ffmpeg.org) installed on your machine; the app finds it automatically. Plain WAV/AIFF albums work without it.
-
-## For developers
-
-```powershell
-dotnet build CueSplit.slnx     # build everything
-dotnet test CueSplit.slnx      # unit + integration tests
-dotnet run --project src/CueSplit
-```
-
-Architecture and design are documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); there's also an end-to-end UI smoke suite at `tests/UiSmoke/run-ui-smoke.ps1`.
