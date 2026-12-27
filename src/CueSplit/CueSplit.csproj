@@ -5,6 +5,13 @@
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>CueSplit</RootNamespace>
     <AssemblyName>CueSplit</AssemblyName>
+    <!-- App metadata shown in Windows file properties and package/SEO surfaces. -->
+    <AssemblyTitle>CueSplit — CUE Sheet Audio Splitter</AssemblyTitle>
+    <Description>Free, open-source cue sheet splitter for Windows: split a single-file album (FLAC, WAV, AIFF, MP3, APE, and more) into individual tagged tracks.</Description>
+    <Product>CueSplit</Product>
+    <Company>Valiantsin Maslionik</Company>
+    <Authors>Valiantsin Maslionik</Authors>
+    <PackageTags>cue-sheet;cue-splitter;audio-splitter;flac;wav;mp3;lossless;windows;winui;dotnet</PackageTags>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\cuesplit.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -18,6 +25,9 @@
     <!-- Build versioning: CI passes -p:BuildNumber=YYMM.NN (and -p:Version=YY.MM.NN).
          Local builds fall back to the default version 1.0.0. -->
     <BuildNumber Condition="'$(BuildNumber)' == ''">$(Version)</BuildNumber>
+    <!-- Licensing: GNU GPLv3 (full text in LICENSE at the repository root). -->
+    <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
+    <Copyright>Copyright (c) 2026 Valiantsin Maslionik</Copyright>
     <!-- Program.cs provides its own Main so the Windows App Runtime base directory can be
          configured before the bootstrapper runs (required by WindowsAppSDK single-file publish). -->
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
