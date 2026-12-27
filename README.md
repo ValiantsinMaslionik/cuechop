@@ -50,7 +50,7 @@ Design and architecture are documented in [docs/ARCHITECTURE.md](docs/ARCHITECTU
 
 - **PR check** (`.github/workflows/pr-check.yml`) runs on every pull request to `main`: Release build + the full test suite (with a real ffmpeg installed so the backend integration tests run). No publishing, and no build numbers are consumed by PR checks.
 - **Release** (`.github/workflows/release.yml`) runs after a merge to `main` (or manually via `workflow_dispatch`): it computes the build number `YYMM.NN`, builds, tests, publishes the self-contained exe, and uploads **one artifact** — `CueSplit-YYMM.NN-win-x64` (the zip containing the single exe). `NN` increases only for **successful release builds**; failed releases and PR checks do not consume numbers.
-- `main` is protected: direct pushes are rejected (admins included), every change goes through a dev branch + pull request, and merging is disabled while the PR check fails.
+- `main` is protected: direct pushes are rejected (admins included), every change goes through a dev branch + pull request, **every pull request must be approved by the repository owner**, and merging is disabled while the PR check fails or the approval is missing.
 
 Layout:
 
