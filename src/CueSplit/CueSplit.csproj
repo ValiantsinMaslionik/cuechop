@@ -5,6 +5,13 @@
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>CueSplit</RootNamespace>
     <AssemblyName>CueSplit</AssemblyName>
+    <!-- App metadata shown in Windows file properties and package/SEO surfaces. -->
+    <AssemblyTitle>CueSplit — CUE Sheet Audio Splitter</AssemblyTitle>
+    <Description>Free, open-source cue sheet splitter for Windows: split a single-file album (FLAC, WAV, AIFF, MP3, APE, and more) into individual tagged tracks.</Description>
+    <Product>CueSplit</Product>
+    <Company>Valiantsin Maslionik</Company>
+    <Authors>Valiantsin Maslionik</Authors>
+    <PackageTags>cue-sheet;cue-splitter;audio-splitter;flac;wav;mp3;lossless;windows;winui;dotnet</PackageTags>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\cuesplit.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>

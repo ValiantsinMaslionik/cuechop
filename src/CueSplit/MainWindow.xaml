@@ -36,7 +36,7 @@
                            FontSize="26"
                            FontWeight="SemiBold"
                            TextTrimming="CharacterEllipsis" />
-                <TextBlock Text="Split an album image into tracks using its .cue sheet."
+                <TextBlock Text="Split a single-file album (FLAC, WAV, MP3, …) into tracks using its .cue sheet."
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                            TextTrimming="CharacterEllipsis" />
             </StackPanel>
