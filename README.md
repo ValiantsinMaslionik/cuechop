@@ -2,7 +2,8 @@
 
 **Turn one big album file into perfectly tagged, individual tracks.**
 
-Bought or downloaded an album that came as a single audio file (FLAC, WAV, MP3, …) with a little `.cue` sheet beside it? cuesplit reads that sheet and splits the audio into separate track files — cleanly, quickly, and without touching the original file.
+Bought or downloaded an album that came as a single audio file (FLAC, WAV, MP3, …) with a little `.cue` sheet beside it?
+cuesplit reads that sheet and splits the audio into separate track files — cleanly, quickly, and without touching the original file.
 
 - **No quality loss.** Every track is cut straight from the original audio — nothing is re-encoded or transcoded, so the sound is identical to the source. Lossless cuts are even verified sample-perfect after writing.
 - **Ready for your music player.** Tracks are named neatly and tagged with title, artist, album, genre, date, and track number, taken from the cue sheet (and the audio file's own tags when the sheet is silent).
