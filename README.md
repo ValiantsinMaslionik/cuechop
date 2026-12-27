@@ -12,7 +12,7 @@ cuesplit reads that sheet and splits the audio into separate track files — cle
 
 ## Download
 
-Builds are published on demand via the **Publish** workflow on the Actions page — https://github.com/ValiantsinMaslionik/cuesplit/actions
+Builds are published on demand via the **Publish** workflow on the [Actions page](https://github.com/ValiantsinMaslionik/cuesplit/actions/workflows/publish.yml).
 
 1. Open the **Publish** workflow and press **Run workflow**.
 2. When the run finishes, download the `CueSplit-YYMM.NN-win-x64` artifact.
