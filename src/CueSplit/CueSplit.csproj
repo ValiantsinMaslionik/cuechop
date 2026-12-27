@@ -18,6 +18,9 @@
     <!-- Build versioning: CI passes -p:BuildNumber=YYMM.NN (and -p:Version=YY.MM.NN).
          Local builds fall back to the default version 1.0.0. -->
     <BuildNumber Condition="'$(BuildNumber)' == ''">$(Version)</BuildNumber>
+    <!-- Licensing: GNU GPLv3 (full text in LICENSE at the repository root). -->
+    <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
+    <Copyright>Copyright (c) 2026 Valiantsin Maslionik</Copyright>
     <!-- Program.cs provides its own Main so the Windows App Runtime base directory can be
          configured before the bootstrapper runs (required by WindowsAppSDK single-file publish). -->
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>

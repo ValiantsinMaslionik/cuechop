@@ -34,3 +34,7 @@ dotnet run --project src/CueSplit
 ```
 
 Architecture and design are documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); there's also an end-to-end UI smoke suite at `tests/UiSmoke/run-ui-smoke.ps1`.
+
+## License
+
+cuesplit is free and open-source software licensed under the [GNU General Public License v3.0](LICENSE) (GPLv3). You are free to use, study, share, and modify it; derivative works must be distributed under the same license.
