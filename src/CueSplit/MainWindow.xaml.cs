@@ -221,14 +221,17 @@ public sealed partial class MainWindow : Window
         _cuePath = Path.GetFullPath(path);
         _tracks.Clear();
         TracksList.Items.Clear();
-        foreach (CueTrack track in sheet.Tracks)
+        foreach (CueFile file in sheet.Files)
         {
-            TrackItem item = TrackItem.From(sheet, track);
-            _tracks.Add(item);
+            foreach (CueTrack track in file.Tracks)
+            {
+                TrackItem item = TrackItem.From(sheet, track, file.Name);
+                _tracks.Add(item);
 
-            // Add through Items rather than ItemsSource: CsWinRT's Native AOT support does not
-            // expose managed collections such as ObservableCollection<T> as IBindableVector.
-            TracksList.Items.Add(item);
+                // Add through Items rather than ItemsSource: CsWinRT's Native AOT support does not
+                // expose managed collections such as ObservableCollection<T> as IBindableVector.
+                TracksList.Items.Add(item);
+            }
         }
 
         string fileName = Path.GetFileName(path);

@@ -26,6 +26,9 @@ public sealed class TrackItem : INotifyPropertyChanged
 
     public required string Start { get; init; }
 
+    /// <summary>Name of the source file (from the cue sheet's <c>FILE</c> directive) this track is extracted from.</summary>
+    public required string SourceFile { get; init; }
+
     /// <summary>Short per-track state shown while and after splitting (e.g. "Queued", "Done", "Failed").</summary>
     public string Status
     {
@@ -45,7 +48,7 @@ public sealed class TrackItem : INotifyPropertyChanged
 
     public Visibility StatusVisibility => Status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
-    public static TrackItem From(CueSheet sheet, CueTrack track)
+    public static TrackItem From(CueSheet sheet, CueTrack track, string sourceFile)
     {
         string title = string.IsNullOrWhiteSpace(track.Title)
             ? $"Track {track.Number:00}"
@@ -66,6 +69,7 @@ public sealed class TrackItem : INotifyPropertyChanged
             Title = title,
             Subtitle = performer,
             Start = startText,
+            SourceFile = sourceFile,
             Status = track.IsAudio ? string.Empty : "Data track — skipped",
         };
     }
