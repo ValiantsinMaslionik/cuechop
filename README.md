@@ -1,4 +1,4 @@
-# cuesplit
+# CueSplit
 
 **Turn one big album file into perfectly tagged, individual tracks.**
 
