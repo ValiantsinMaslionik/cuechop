@@ -1,0 +1,270 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using CueSplit.Core.Audio;
+
+namespace CueSplit.Core.Tests;
+
+/// <summary>
+/// End-to-end checks against a real ffmpeg/ffprobe install. These tests return immediately when
+/// ffmpeg is not available on the machine (see <see cref="FfmpegLocator.Locate()"/>).
+/// </summary>
+public sealed class FfmpegIntegrationTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "cuesplit-ffmpeg-it-" + Guid.NewGuid().ToString("N"));
+
+    public FfmpegIntegrationTests() => Directory.CreateDirectory(_root);
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    [Fact]
+    public async Task Flac_RealFfmpegSplit_IsLosslessSampleExactAndTagged()
+    {
+        FfmpegTools? tools = FfmpegLocator.Locate();
+        if (tools is null)
+        {
+            return;
+        }
+
+        string sourceWav = Path.Combine(_root, "tone.wav");
+        string sourceFlac = Path.Combine(_root, "album.flac");
+        GenerateToneWav(tools, sourceWav);
+        RunFfmpeg(tools, "-hide_banner", "-loglevel", "error", "-y", "-i", sourceWav, "-c:a", "flac", sourceFlac);
+        byte[] sourceHash = SHA256.HashData(await File.ReadAllBytesAsync(sourceWav));
+        byte[] decodedSource = DecodeToPcm(tools, sourceFlac);
+
+        string cuePath = WriteCue(
+            "album.cue",
+            """
+            PERFORMER "Tone Artist"
+            TITLE "Tone Album"
+            REM GENRE "Test"
+            REM DATE 2026
+            FILE "album.flac" FLAC
+              TRACK 01 AUDIO
+                TITLE "Low Tone"
+                INDEX 01 00:00:00
+              TRACK 02 AUDIO
+                TITLE "High Tone"
+                INDEX 00 00:00:50
+                INDEX 01 00:01:00
+            """);
+        string outDir = Path.Combine(_root, "out-flac");
+
+        SplitResult result = await new SplitService([new FfmpegAudioSplitter(tools)])
+            .SplitAsync(cuePath, new SplitOptions(outDir));
+
+        Assert.True(result.Succeeded, string.Join("; ", result.Failures.Select(f => f.Error)));
+        string first = Path.Combine(outDir, "01 - Low Tone.flac");
+        string second = Path.Combine(outDir, "02 - High Tone.flac");
+        Assert.Equal(new[] { first, second }, result.Tracks.Select(t => t.OutputPath));
+        Assert.True(File.Exists(first));
+        Assert.True(File.Exists(second));
+
+        // Same container/codec and lossless sample-exact cut: concatenated decoded tracks == decoded source.
+        Assert.Equal("flac", ProbeFormat(tools, first)["format_name"].GetString());
+        byte[] joined = [.. DecodeToPcm(tools, first), .. DecodeToPcm(tools, second)];
+        Assert.Equal(decodedSource, joined);
+        Assert.Equal(2 * 44100 * 2 * 2, decodedSource.Length); // 2 s, 44.1 kHz, stereo, 16-bit
+
+        Dictionary<string, string> firstTags = ProbeTags(tools, first);
+        Assert.Equal("Low Tone", firstTags["title"]);
+        Assert.Equal("Tone Artist", firstTags["artist"]);
+        Assert.Equal("Tone Album", firstTags["album"]);
+        Assert.Equal("Tone Artist", firstTags["album_artist"]);
+        Assert.Equal("Test", firstTags["genre"]);
+        Assert.Equal("2026", firstTags["date"]);
+        Assert.Equal("01/02", firstTags["track"]);
+
+        Dictionary<string, string> secondTags = ProbeTags(tools, second);
+        Assert.Equal("High Tone", secondTags["title"]);
+        Assert.Equal("02/02", secondTags["track"]);
+
+        // Source audio was not touched.
+        Assert.Equal(sourceHash, SHA256.HashData(await File.ReadAllBytesAsync(sourceWav)));
+        Assert.Equal("flac", ProbeFormat(tools, sourceFlac)["format_name"].GetString());
+    }
+
+    [Fact]
+    public async Task Mp3_RealFfmpegSplit_StreamCopiesWithoutChangingFormat()
+    {
+        FfmpegTools? tools = FfmpegLocator.Locate();
+        if (tools is null)
+        {
+            return;
+        }
+
+        string sourceWav = Path.Combine(_root, "tone.wav");
+        string sourceMp3 = Path.Combine(_root, "album.mp3");
+        GenerateToneWav(tools, sourceWav);
+        RunFfmpeg(tools, "-hide_banner", "-loglevel", "error", "-y", "-i", sourceWav, "-c:a", "libmp3lame", "-b:a", "192k", sourceMp3);
+        byte[] sourceHash = SHA256.HashData(await File.ReadAllBytesAsync(sourceMp3));
+
+        string cuePath = WriteCue(
+            "album.cue",
+            """
+            PERFORMER "Tone Artist"
+            TITLE "Tone Album"
+            FILE "album.mp3" MP3
+              TRACK 01 AUDIO
+                TITLE "Low Tone"
+                INDEX 01 00:00:00
+              TRACK 02 AUDIO
+                TITLE "High Tone"
+                INDEX 01 00:01:00
+            """);
+        string outDir = Path.Combine(_root, "out-mp3");
+
+        SplitResult result = await new SplitService([new FfmpegAudioSplitter(tools)])
+            .SplitAsync(cuePath, new SplitOptions(outDir));
+
+        Assert.True(result.Succeeded, string.Join("; ", result.Failures.Select(f => f.Error)));
+        string first = Path.Combine(outDir, "01 - Low Tone.mp3");
+        string second = Path.Combine(outDir, "02 - High Tone.mp3");
+        Assert.Equal(new[] { first, second }, result.Tracks.Select(t => t.OutputPath));
+
+        // Stream copy: output is still MP3 with the same stream parameters; durations are frame-aligned (measured ~1.032 s and ~0.994 s for 1 s targets, slop < one MPEG frame ≈ 26 ms plus LAME padding).
+        Dictionary<string, JsonElement> firstFormat = ProbeFormat(tools, first);
+        Dictionary<string, JsonElement> secondFormat = ProbeFormat(tools, second);
+        Assert.Equal("mp3", firstFormat["format_name"].GetString());
+        Assert.Equal("mp3", secondFormat["format_name"].GetString());
+        Assert.InRange(GetNumber(firstFormat["duration"]), 0.95, 1.08);
+        Assert.InRange(GetNumber(secondFormat["duration"]), 0.95, 1.08);
+        Assert.Equal("Low Tone", ProbeTags(tools, first)["title"]);
+        Assert.Equal("02/02", ProbeTags(tools, second)["track"]);
+
+        // Frame-copied 192 kbps output is ~25 KB/s (measured ~25.7 KB), far from decoded WAV size (~176 KB/s).
+        Assert.InRange(new FileInfo(first).Length, 18_000, 34_000);
+        Assert.Equal(sourceHash, SHA256.HashData(await File.ReadAllBytesAsync(sourceMp3)));
+    }
+
+    private static void GenerateToneWav(FfmpegTools tools, string path) =>
+        RunFfmpeg(
+            tools,
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+            "-f", "lavfi", "-i", "sine=frequency=880:duration=1",
+            "-filter_complex", "[0:a][1:a]concat=n=2:v=0:a=1",
+            "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", path);
+
+    private string WriteCue(string fileName, string content)
+    {
+        string path = Path.Combine(_root, fileName);
+        File.WriteAllText(path, content.Replace("\r\n", "\n"), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        return path;
+    }
+
+    private static void RunFfmpeg(FfmpegTools tools, params string[] arguments)
+    {
+        // -nostdin: the test host's stdin is closed, and without it ffmpeg treats EOF on stdin as "quit".
+        using Process process = Start(tools.FfmpegPath, ["-nostdin", .. arguments]);
+        string stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, $"ffmpeg failed ({process.ExitCode}): {stderr}");
+    }
+
+    private static byte[] DecodeToPcm(FfmpegTools tools, string path)
+    {
+        using Process process = Start(tools.FfmpegPath, ["-nostdin", "-hide_banner", "-loglevel", "error", "-i", path, "-f", "s16le", "-acodec", "pcm_s16le", "-"]);
+        using MemoryStream buffer = new();
+        process.StandardOutput.BaseStream.CopyTo(buffer);
+        string stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, $"ffmpeg decode failed ({process.ExitCode}): {stderr}");
+        return buffer.ToArray();
+    }
+
+    private static Dictionary<string, string> ProbeTags(FfmpegTools tools, string path)
+    {
+        using JsonDocument json = JsonDocument.Parse(RunFfprobe(tools, "-show_entries", "format_tags:stream_tags", "-of", "json", path));
+        Dictionary<string, string> tags = new(StringComparer.OrdinalIgnoreCase);
+        if (json.RootElement.TryGetProperty("format", out JsonElement format) && format.TryGetProperty("tags", out JsonElement formatTags))
+        {
+            foreach (JsonProperty property in formatTags.EnumerateObject())
+            {
+                tags[property.Name] = property.Value.GetString() ?? string.Empty;
+            }
+        }
+
+        if (json.RootElement.TryGetProperty("streams", out JsonElement streams))
+        {
+            foreach (JsonElement stream in streams.EnumerateArray())
+            {
+                if (stream.TryGetProperty("tags", out JsonElement streamTags))
+                {
+                    foreach (JsonProperty property in streamTags.EnumerateObject())
+                    {
+                        tags.TryAdd(property.Name, property.Value.GetString() ?? string.Empty);
+                    }
+                }
+            }
+        }
+
+        return tags;
+    }
+
+    private static Dictionary<string, JsonElement> ProbeFormat(FfmpegTools tools, string path)
+    {
+        using JsonDocument json = JsonDocument.Parse(RunFfprobe(tools, "-show_entries", "format=format_name,duration,bit_rate:stream=codec_name,sample_rate,channels", "-of", "json", path));
+        JsonElement format = json.RootElement.GetProperty("format");
+        Dictionary<string, JsonElement> values = new(StringComparer.OrdinalIgnoreCase);
+        foreach (JsonProperty property in format.EnumerateObject())
+        {
+            values[property.Name] = property.Value.Clone();
+        }
+
+        if (json.RootElement.TryGetProperty("streams", out JsonElement streams) && streams.GetArrayLength() > 0)
+        {
+            foreach (JsonProperty property in streams[0].EnumerateObject())
+            {
+                values["stream_" + property.Name] = property.Value.Clone();
+            }
+        }
+
+        return values;
+    }
+
+    private static double GetNumber(JsonElement element) =>
+        element.ValueKind == JsonValueKind.Number
+            ? element.GetDouble()
+            : double.Parse(element.GetString()!, System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string RunFfprobe(FfmpegTools tools, params string[] arguments)
+    {
+        using Process process = Start(tools.FfprobePath, ["-v", "error", .. arguments]);
+        string stdout = process.StandardOutput.ReadToEnd();
+        string stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, $"ffprobe failed ({process.ExitCode}): {stderr}");
+        return stdout;
+    }
+
+    private static Process Start(string fileName, IEnumerable<string> arguments)
+    {
+        ProcessStartInfo startInfo = new()
+        {
+            FileName = fileName,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        foreach (string argument in arguments)
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
+        Process process = Process.Start(startInfo)!;
+        return process;
+    }
+}

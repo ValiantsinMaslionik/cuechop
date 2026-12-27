@@ -6,7 +6,7 @@ Splitting must not change the source format: every output track keeps the same c
 
 ## Status
 
-Milestone 1 (scaffold + cue parsing + track list UI) and Milestone 2 (split engine + split UI) are done. `ffmpeg` is not installed on the dev machine, so the ffmpeg backend is covered by unit tests with a fake process runner only, not against a real ffmpeg binary.
+Milestone 1 (scaffold + cue parsing + track list UI) and Milestone 2 (split engine + split UI) are done. The ffmpeg backend is verified end-to-end against a real install (ffmpeg/ffprobe 9.1 at `D:\apps\ffmpeg-9.1-full_build\bin`, listed in the user registry `PATH` — a process with a stale environment still finds it).
 
 ## Layout
 
@@ -18,7 +18,7 @@ Milestone 1 (scaffold + cue parsing + track list UI) and Milestone 2 (split engi
     - `PcmAudioSplitter` (+ `Pcm/`): managed, sample-exact WAV (`PCM`, `IEEE_FLOAT`, extensible PCM/float) and AIFF/AIFC (`NONE`, `sowt`). RF64 and compressed WAV/AIFF are rejected here so ffmpeg can handle them.
     - `FfmpegAudioSplitter`, `FfmpegLocator`, `FfmpegTools`, `Ffmpeg/IProcessRunner`, `Ffmpeg/SystemProcessRunner`: catch-all backend for compressed formats.
 - `src/CueSplit/` — WinUI 3 app (unpackaged, self-contained Windows App SDK, x64). `MainWindow` hosts the cue loading, options (output folder, pregap mode, overwrite), Split/Cancel, and track list UI; `TrackItem` is the observable track list row model.
-- `tests/CueSplit.Core.Tests/` — xUnit tests for Core. Test classes per component plus `SplitServiceTests` (fake + real PCM end-to-end).
+- `tests/CueSplit.Core.Tests/` — xUnit tests for Core. Test classes per component plus `SplitServiceTests` (fake + real PCM end-to-end) and `FfmpegIntegrationTests` (real ffmpeg; returns immediately when `FfmpegLocator.Locate()` is `null`).
 
 ## Commands
 
@@ -35,12 +35,12 @@ Milestone 1 (scaffold + cue parsing + track list UI) and Milestone 2 (split engi
 - Split semantics: track N runs from its `INDEX 01` to the next track's start in the same file; the last track runs to end of audio. Pregap modes: `AppendToPreviousTrack` (default, track ends at next `INDEX 01`), `PrependToNextTrack` (track starts at its `INDEX 00` if present), `RemoveGaps` (track ends at next `INDEX 00` if present). Multi-`FILE` sheets reset times per file. Non-audio tracks (e.g. `MODE1/2352`) are skipped.
 - `SplitService` pre-flight (before writing anything): cue/source existence, backend available (`PcmAudioSplitter` first, then ffmpeg if located), probe each distinct source once, ranges inside the audio, protected inputs, duplicate outputs, existing outputs unless `OverwriteExisting`. Per-track write failures are recorded in `SplitResult` and the run continues; cancellation throws `OperationCanceledException`.
 - Output names: `TrackFileNameBuilder` sanitizes Windows-invalid characters, reserved device names, trailing dots/spaces, and truncates to 150 chars; planner resolves case-insensitive collisions with ` (2)`, ` (3)`, ... before the extension. Extension comes from the source file name, else from the cue `FILE` type. `{album}`/`{title}`/`{performer}` use resolved values (album title, `Track NN` fallback, album-performer fallback).
-- ffmpeg backend: `flac`/`alac`/`wavpack`/`tta` are re-encoded to the same codec (lossless, sample-accurate); frame formats (`mp3`, `aac`, `opus`, `vorbis`, `ac3`, `eac3`, `ape`, `mpc`, wma family, ...) are stream-copied; unknown codecs throw `AudioSplitException`. Output format is inferred by ffmpeg from the output extension. `FfmpegLocator.Locate()` searches the app directory then `PATH` for a directory containing both `ffmpeg.exe` and `ffprobe.exe`; when missing, non-PCM sources fail with a clear "needs ffmpeg" message.
+- ffmpeg backend: `flac`/`alac`/`wavpack`/`tta` are re-encoded to the same codec (lossless, sample-accurate); frame formats (`mp3`, `aac`, `opus`, `vorbis`, `ac3`, `eac3`, `ape`, `mpc`, wma family, ...) are stream-copied (cuts snap to MPEG frame boundaries, so tracks can run up to ~one frame ≈ 26 ms long/short; expected). Unknown codecs throw `AudioSplitException`. Output format is inferred by ffmpeg from the output extension. `FfmpegLocator.Locate()` searches the app directory then `PATH` — the current process PATH merged with the user and machine `PATH` from the registry, so tools installed after the process started are still found — for a directory containing both `ffmpeg.exe` and `ffprobe.exe`; when missing, non-PCM sources fail with a clear "needs ffmpeg" message. When spawning ffmpeg from tests or code without a console, pass `-nostdin` (closed stdin otherwise makes ffmpeg quit early).
 - WinUI notes: the app project needs `<RuntimeIdentifier>win-x64</RuntimeIdentifier>` for the self-contained Windows App SDK payload (self-contained targets fail with "unsupported Windows architecture" without it). It is unpackaged (`WindowsPackageType=None`), so no MSIX or Visual Studio workload is needed.
 - Cover parser/splitter edge cases in tests: multi-`FILE` sheets, quoted/unquoted filenames, `INDEX 00`/`INDEX 01`, duplicate/backwards/invalid times, encodings, AIFF/AIFC, float/extensible WAV, odd chunk padding, compressed WAV/AIFF rejection, ffmpeg argument/progress/error handling.
 
 ## Possible next steps
 
-- Try the ffmpeg path with a real ffmpeg install (FLAC/MP3) once available on the machine.
 - Tags for WAV/AIFF outputs (currently only ffmpeg outputs get metadata).
 - UI polish: custom name template field, recent files, open output folder after split.
+- Pregap-mode selection coverage in UI smoke tests (planner modes are unit-tested).
