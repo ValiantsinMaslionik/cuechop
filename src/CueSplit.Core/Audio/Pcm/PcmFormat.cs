@@ -28,5 +28,8 @@ internal sealed class PcmFormat
 
     public required long DataLength { get; init; }
 
+    /// <summary>Tags found in the source file, keyed by canonical name (see <see cref="AudioTags"/>).</summary>
+    public IReadOnlyDictionary<string, string> Tags { get; set; } = AudioTags.CreateDictionary();
+
     public long TotalSamples => DataLength / BlockAlign;
 }

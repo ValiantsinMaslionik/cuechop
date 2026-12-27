@@ -6,6 +6,8 @@ namespace CueSplit.Core.Audio.Pcm;
 /// <summary>Reads and validates WAV/AIFF headers without loading the audio payload into memory.</summary>
 internal static class PcmHeaderReader
 {
+    private const uint MaxTagChunkSize = 16 * 1024 * 1024;
+
     private static ReadOnlySpan<byte> PcmSubFormatGuid =>
     [
         0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
@@ -145,6 +147,9 @@ internal static class PcmHeaderReader
         int bitsPerSample = 0;
         int blockAlign = 0;
         bool isFloat = false;
+        PcmFormat? parsed = null;
+        Dictionary<string, string> infoTags = AudioTags.CreateDictionary();
+        Dictionary<string, string> id3Tags = AudioTags.CreateDictionary();
 
         while (pos + 8 <= length)
         {
@@ -153,19 +158,25 @@ internal static class PcmHeaderReader
             uint chunkSize = BinaryPrimitives.ReadUInt32LittleEndian(chunk[4..]);
             long dataStart = pos + 8;
 
-            if (chunkId == "data")
+            if (chunkSize > (ulong)(length - dataStart))
+            {
+                if (parsed is not null)
+                {
+                    // Ignore trailing garbage once a complete data chunk has been found.
+                    break;
+                }
+
+                return Fail(out format, out error, $"WAV chunk '{chunkId}' is truncated.");
+            }
+
+            if (chunkId == "data" && parsed is null)
             {
                 if (!hasFmt)
                 {
                     return Fail(out format, out error, "WAV file has a data chunk before its fmt chunk or no fmt chunk at all.");
                 }
 
-                if (chunkSize > (ulong)(length - dataStart))
-                {
-                    return Fail(out format, out error, "WAV data chunk is truncated.");
-                }
-
-                format = new PcmFormat
+                parsed = new PcmFormat
                 {
                     Container = PcmContainer.Wav,
                     Codec = codec,
@@ -177,15 +188,8 @@ internal static class PcmHeaderReader
                     DataOffset = dataStart,
                     DataLength = chunkSize,
                 };
-                return true;
             }
-
-            if (chunkSize > (ulong)(length - dataStart))
-            {
-                return Fail(out format, out error, $"WAV chunk '{chunkId}' is truncated.");
-            }
-
-            if (chunkId == "fmt " && !hasFmt)
+            else if (chunkId == "fmt " && !hasFmt)
             {
                 if (chunkSize < 16)
                 {
@@ -203,11 +207,35 @@ internal static class PcmHeaderReader
 
                 hasFmt = true;
             }
+            else if (chunkId == "LIST" && chunkSize > 0 && chunkSize <= MaxTagChunkSize)
+            {
+                byte[] payload = new byte[chunkSize];
+                ReadAt(stream, dataStart, payload);
+                RiffInfo.ParseList(payload, infoTags);
+            }
+            else if (chunkId.Equals("id3 ", StringComparison.OrdinalIgnoreCase) && chunkSize > 0 && chunkSize <= MaxTagChunkSize)
+            {
+                byte[] payload = new byte[chunkSize];
+                ReadAt(stream, dataStart, payload);
+                Id3v2Tag.Parse(payload, id3Tags);
+            }
 
             pos = dataStart + chunkSize + (chunkSize & 1);
         }
 
-        return Fail(out format, out error, hasFmt ? "WAV file has no data chunk." : "WAV file has no fmt chunk.");
+        if (parsed is null)
+        {
+            return Fail(out format, out error, hasFmt ? "WAV file has no data chunk." : "WAV file has no fmt chunk.");
+        }
+
+        foreach ((string key, string value) in infoTags)
+        {
+            id3Tags.TryAdd(key, value);
+        }
+
+        parsed.Tags = id3Tags;
+        format = parsed;
+        return true;
     }
 
     private static bool TryParseWavFmt(
@@ -346,6 +374,8 @@ internal static class PcmHeaderReader
         bool compressionSowt = false;
         long ssndOffset = 0;
         long ssndLength = 0;
+        Dictionary<string, string> plainTags = AudioTags.CreateDictionary();
+        Dictionary<string, string> id3Tags = AudioTags.CreateDictionary();
 
         while (pos + 8 <= length)
         {
@@ -439,11 +469,23 @@ internal static class PcmHeaderReader
                 ssndOffset = dataStart + 8 + offset;
                 ssndLength = (long)chunkSize - 8 - offset;
                 hasSsnd = true;
-
-                if (hasComm)
+            }
+            else if (chunkId is "NAME" or "AUTH" or "ANNO")
+            {
+                string? text = ReadChunkText(stream, dataStart, chunkSize);
+                if (text is not null)
                 {
-                    break;
+                    AudioTags.AddIfMissing(
+                        plainTags,
+                        chunkId == "NAME" ? AudioTags.Title : chunkId == "AUTH" ? AudioTags.Artist : AudioTags.Comment,
+                        text);
                 }
+            }
+            else if (chunkId.Equals("ID3 ", StringComparison.OrdinalIgnoreCase) && chunkSize > 0 && chunkSize <= MaxTagChunkSize)
+            {
+                byte[] payload = new byte[chunkSize];
+                ReadAt(stream, dataStart, payload);
+                Id3v2Tag.Parse(payload, id3Tags);
             }
 
             pos = dataStart + chunkSize + (chunkSize & 1);
@@ -475,6 +517,11 @@ internal static class PcmHeaderReader
             _ => littleEndian ? "pcm_s32le" : "pcm_s32be",
         };
 
+        foreach ((string key, string value) in plainTags)
+        {
+            id3Tags.TryAdd(key, value);
+        }
+
         format = new PcmFormat
         {
             Container = littleEndian ? PcmContainer.Aifc : PcmContainer.Aiff,
@@ -486,8 +533,27 @@ internal static class PcmHeaderReader
             IsFloat = false,
             DataOffset = ssndOffset,
             DataLength = ssndLength,
+            Tags = id3Tags,
         };
         return true;
+    }
+
+    private static string? ReadChunkText(Stream stream, long dataStart, uint chunkSize)
+    {
+        if (chunkSize == 0 || chunkSize > MaxTagChunkSize)
+        {
+            return null;
+        }
+
+        byte[] bytes = new byte[chunkSize];
+        ReadAt(stream, dataStart, bytes);
+        int end = bytes.Length;
+        while (end > 0 && bytes[end - 1] == 0)
+        {
+            end--;
+        }
+
+        return AudioTags.Clean(AudioTags.DecodeText(bytes.AsSpan(0, end)));
     }
 
     private static int ReadExtended80(ReadOnlySpan<byte> bytes)

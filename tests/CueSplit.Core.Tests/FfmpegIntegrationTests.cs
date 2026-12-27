@@ -148,6 +148,107 @@ public sealed class FfmpegIntegrationTests : IDisposable
         Assert.Equal(sourceHash, SHA256.HashData(await File.ReadAllBytesAsync(sourceMp3)));
     }
 
+    [Fact]
+    public async Task Flac_RealFfmpegSplit_FallsBackToSourceFileTagsWhenCueOmitsThem()
+    {
+        FfmpegTools? tools = FfmpegLocator.Locate();
+        if (tools is null)
+        {
+            return;
+        }
+
+        string sourceWav = Path.Combine(_root, "tone-tagged.wav");
+        string sourceFlac = Path.Combine(_root, "album-tagged.flac");
+        GenerateToneWav(tools, sourceWav);
+        RunFfmpeg(
+            tools,
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-i", sourceWav,
+            "-c:a", "flac",
+            "-metadata", "title=Source Title",
+            "-metadata", "artist=Source Artist",
+            "-metadata", "album=Source Album",
+            "-metadata", "album_artist=Source Album Artist",
+            "-metadata", "date=1997",
+            "-metadata", "genre=Electronic",
+            sourceFlac);
+
+        string cuePath = WriteCue(
+            "album-tagged.cue",
+            """
+            FILE "album-tagged.flac" FLAC
+              TRACK 01 AUDIO
+                TITLE "Cue Track Title"
+                INDEX 01 00:00:00
+            """);
+        string outDir = Path.Combine(_root, "out-flac-fallback");
+
+        SplitResult result = await new SplitService([new FfmpegAudioSplitter(tools)])
+            .SplitAsync(cuePath, new SplitOptions(outDir));
+
+        Assert.True(result.Succeeded, string.Join("; ", result.Failures.Select(f => f.Error)));
+        string output = Path.Combine(outDir, "01 - Cue Track Title.flac");
+        Assert.Equal(output, result.Tracks[0].OutputPath);
+        Dictionary<string, string> tags = ProbeTags(tools, output);
+        Assert.Equal("Cue Track Title", tags["title"]);
+        Assert.Equal("Source Artist", tags["artist"]);
+        Assert.Equal("Source Album", tags["album"]);
+        Assert.Equal("Source Album Artist", tags["album_artist"]);
+        Assert.Equal("1997", tags["date"]);
+        Assert.Equal("Electronic", tags["genre"]);
+        Assert.Equal("01/01", tags["track"]);
+    }
+
+    [Fact]
+    public async Task WavAndAiff_PcmSplitWithTags_AreReadableByFfprobe()
+    {
+        FfmpegTools? tools = FfmpegLocator.Locate();
+        if (tools is null)
+        {
+            return;
+        }
+
+        string sourceWav = Path.Combine(_root, "pcm-tone.wav");
+        GenerateToneWav(tools, sourceWav);
+        string sourceAiff = Path.Combine(_root, "pcm-tone.aiff");
+        RunFfmpeg(tools, "-hide_banner", "-loglevel", "error", "-y", "-i", sourceWav, "-c:a", "pcm_s16be", sourceAiff);
+
+        foreach ((string sourceFile, string extension) in new[] { ("pcm-tone.wav", ".wav"), ("pcm-tone.aiff", ".aiff") })
+        {
+            string cuePath = WriteCue(
+                "pcm-" + extension.TrimStart('.') + ".cue",
+                $"""
+                PERFORMER "Tag Artist"
+                TITLE "Tag Album"
+                REM GENRE "Tag Genre"
+                REM DATE 2024
+                FILE "{sourceFile}" {(extension == ".wav" ? "WAVE" : "AIFF")}
+                  TRACK 01 AUDIO
+                    TITLE "Tag Title"
+                    INDEX 01 00:00:00
+                """);
+            string outDir = Path.Combine(_root, "out-pcm" + extension);
+
+            SplitResult result = await new SplitService([new PcmAudioSplitter()])
+                .SplitAsync(cuePath, new SplitOptions(outDir));
+
+            Assert.True(result.Succeeded, string.Join("; ", result.Failures.Select(f => f.Error)));
+            string output = Path.Combine(outDir, "01 - Tag Title" + extension);
+            Assert.Equal(output, result.Tracks[0].OutputPath);
+            Dictionary<string, string> tags = ProbeTags(tools, output);
+            Assert.Equal("Tag Title", tags["title"]);
+            Assert.Equal("Tag Artist", tags["artist"]);
+            Assert.Equal("Tag Album", tags["album"]);
+            Assert.Equal("Tag Genre", tags["genre"]);
+            Assert.Equal("2024", tags["date"]);
+            Assert.Equal("01/01", tags["track"]);
+            if (extension == ".aiff")
+            {
+                Assert.Equal("Tag Artist", tags["album_artist"]);
+            }
+        }
+    }
+
     private static void GenerateToneWav(FfmpegTools tools, string path) =>
         RunFfmpeg(
             tools,

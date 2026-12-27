@@ -15,6 +15,17 @@ public sealed record AudioSourceInfo(
     int BitsPerSample,
     string Codec)
 {
+    /// <summary>
+    /// Tags embedded in the source file, keyed by canonical lower-case name
+    /// (<c>title</c>, <c>artist</c>, <c>album</c>, <c>album_artist</c>, <c>genre</c>, <c>date</c>, <c>track</c>).
+    /// Empty when the source has no readable tags.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Tags { get; init; } = EmptyTags;
+
+    private static readonly IReadOnlyDictionary<string, string> EmptyTags =
+        new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+
     public TimeSpan Duration =>
         SampleRate > 0 ? TimeSpan.FromSeconds(TotalSamples / (double)SampleRate) : TimeSpan.Zero;
 }

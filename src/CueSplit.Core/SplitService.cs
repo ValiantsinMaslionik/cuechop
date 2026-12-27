@@ -155,6 +155,10 @@ public sealed class SplitService
 
         Directory.CreateDirectory(fullOutputDirectory);
 
+        var trackCountByFile = tracks
+            .GroupBy(t => t.SourceFileIndex)
+            .ToDictionary(group => group.Key, group => group.Count());
+
         var results = new List<SplitTrackResult>(tracks.Count);
         for (int i = 0; i < tracks.Count; i++)
         {
@@ -167,15 +171,12 @@ public sealed class SplitService
 
             progress?.Report(new SplitProgress(i, tracks.Count, track, 0));
 
-            TrackMetadata metadata = new(
-                TrackNumber: track.TrackNumber,
-                TrackTotal: tracks.Count,
-                Title: track.Title,
-                Performer: track.Performer,
-                Album: NullIfBlank(sheet.Title),
-                AlbumPerformer: NullIfBlank(sheet.Performer),
-                Genre: NullIfBlank(sheet.Genre),
-                Date: NullIfBlank(sheet.Date));
+            TrackMetadata metadata = BuildMetadata(
+                sheet,
+                track,
+                tracks.Count,
+                infoByFile[track.SourceFileIndex],
+                trackCountByFile[track.SourceFileIndex]);
 
             try
             {
@@ -185,7 +186,7 @@ public sealed class SplitService
                     .ConfigureAwait(false);
 
                 progress?.Report(new SplitProgress(i, tracks.Count, track, 1));
-                results.Add(new SplitTrackResult(track.TrackNumber, track.Title, outputPath, Succeeded: true));
+                results.Add(new SplitTrackResult(track.TrackNumber, metadata.Title, outputPath, Succeeded: true));
             }
             catch (OperationCanceledException)
             {
@@ -199,6 +200,62 @@ public sealed class SplitService
         }
 
         return new SplitResult(results);
+    }
+
+    private static TrackMetadata BuildMetadata(
+        CueSheet sheet,
+        PlannedTrack track,
+        int trackTotal,
+        AudioSourceInfo source,
+        int tracksInSourceFile)
+    {
+        // Tags come from the cue sheet first; fields the sheet does not provide fall back to the
+        // source file's own tags. A source TITLE is only used for a single-track source, where it
+        // cannot ambiguously describe an album instead of the track.
+        string? sourceTitle = tracksInSourceFile == 1 ? SourceTag(source.Tags, AudioTags.Title) : null;
+        string title = !string.IsNullOrWhiteSpace(track.Track.Title)
+            ? track.Title
+            : sourceTitle ?? track.Title;
+
+        string performer = NullIfBlank(track.Performer)
+            ?? SourceTag(source.Tags, AudioTags.Artist)
+            ?? SourceTag(source.Tags, AudioTags.AlbumArtist)
+            ?? string.Empty;
+
+        return new TrackMetadata(
+            TrackNumber: track.TrackNumber,
+            TrackTotal: trackTotal,
+            Title: title,
+            Performer: performer,
+            Album: NullIfBlank(sheet.Title) ?? SourceTag(source.Tags, AudioTags.Album),
+            AlbumPerformer: NullIfBlank(sheet.Performer)
+                ?? SourceTag(source.Tags, AudioTags.AlbumArtist)
+                ?? SourceTag(source.Tags, AudioTags.Artist),
+            Genre: NullIfBlank(sheet.Genre) ?? SourceTag(source.Tags, AudioTags.Genre),
+            Date: NullIfBlank(sheet.Date) ?? SourceTag(source.Tags, AudioTags.Date));
+    }
+
+    private static string? SourceTag(IReadOnlyDictionary<string, string>? tags, string key)
+    {
+        if (tags is null || tags.Count == 0)
+        {
+            return null;
+        }
+
+        if (tags.TryGetValue(key, out string? direct))
+        {
+            return NullIfBlank(direct);
+        }
+
+        foreach ((string tagKey, string value) in tags)
+        {
+            if (string.Equals(tagKey, key, StringComparison.OrdinalIgnoreCase))
+            {
+                return NullIfBlank(value);
+            }
+        }
+
+        return null;
     }
 
     private static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();

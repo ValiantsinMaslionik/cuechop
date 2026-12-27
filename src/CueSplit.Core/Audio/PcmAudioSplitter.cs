@@ -27,7 +27,10 @@ public sealed class PcmAudioSplitter : IAudioSplitter
             SampleRate: format.SampleRate,
             Channels: format.Channels,
             BitsPerSample: format.BitsPerSample,
-            Codec: format.Codec);
+            Codec: format.Codec)
+        {
+            Tags = format.Tags,
+        };
 
         return Task.FromResult(info);
     }
@@ -79,7 +82,7 @@ public sealed class PcmAudioSplitter : IAudioSplitter
 
         long byteOffset = format.DataOffset + (startSample * format.BlockAlign);
         long byteCount = (endSample - startSample) * format.BlockAlign;
-        byte[] header = PcmFileWriter.BuildHeader(format, byteCount, endSample - startSample);
+        byte[] header = PcmFileWriter.BuildHeader(format, byteCount, endSample - startSample, metadata);
 
         string? outputDirectory = Path.GetDirectoryName(fullOutputPath);
         if (!string.IsNullOrEmpty(outputDirectory))

@@ -64,6 +64,7 @@ public class PcmAudioSplitterTests : IDisposable
             Assert.Collection(
                 chunks,
                 fmtChunk => Assert.Equal("fmt ", fmtChunk.Id),
+                listChunk => Assert.Equal("LIST", listChunk.Id),
                 dataChunk => Assert.Equal("data", dataChunk.Id));
 
             (string Id, int Offset, int Size) fmt = chunks[0];
@@ -77,7 +78,7 @@ public class PcmAudioSplitterTests : IDisposable
             Assert.Equal(blockAlign, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(fmt.Offset + 12)));
             Assert.Equal(bits, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(fmt.Offset + 14)));
 
-            (string Id, int Offset, int Size) data = chunks[1];
+            (string Id, int Offset, int Size) data = chunks[2];
             int expectedLength = (ranges[i].End - ranges[i].Start) * blockAlign;
             Assert.Equal(expectedLength, data.Size);
             Assert.Equal(
@@ -123,10 +124,10 @@ public class PcmAudioSplitterTests : IDisposable
         byte[] bytes = File.ReadAllBytes(output);
         List<(string Id, int Offset, int Size)> chunks = ReadWavChunks(bytes);
         (string Id, int Offset, int Size) fmt = chunks[0];
-        (string Id, int Offset, int Size) data = chunks[1];
+        (string Id, int Offset, int Size) data = chunks.Single(c => c.Id == "data");
 
         Assert.Equal("fmt ", fmt.Id);
-        Assert.Equal("data", data.Id);
+        Assert.Equal(new[] { "fmt ", "LIST", "data" }, chunks.Select(c => c.Id).ToArray());
         Assert.Equal(formatTag == 3 ? 18 : 16, fmt.Size);
         Assert.Equal(formatTag, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(fmt.Offset)));
         Assert.Equal(bits, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(fmt.Offset + 14)));
@@ -176,10 +177,10 @@ public class PcmAudioSplitterTests : IDisposable
         byte[] bytes = File.ReadAllBytes(output);
         List<(string Id, int Offset, int Size)> chunks = ReadWavChunks(bytes);
         (string Id, int Offset, int Size) fmt = chunks[0];
-        (string Id, int Offset, int Size) data = chunks[1];
+        (string Id, int Offset, int Size) data = chunks.Single(c => c.Id == "data");
 
         Assert.Equal("fmt ", fmt.Id);
-        Assert.Equal("data", data.Id);
+        Assert.Equal(new[] { "fmt ", "LIST", "data" }, chunks.Select(c => c.Id).ToArray());
         Assert.Equal(subFormatTag == 3 ? 18 : 16, fmt.Size);
         Assert.Equal(subFormatTag, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(fmt.Offset)));
         Assert.Equal(bits, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(fmt.Offset + 14)));
@@ -226,9 +227,193 @@ public class PcmAudioSplitterTests : IDisposable
 
         byte[] bytes = File.ReadAllBytes(output);
         List<(string Id, int Offset, int Size)> chunks = ReadWavChunks(bytes);
-        Assert.Equal(new[] { "fmt ", "data" }, chunks.Select(c => c.Id).ToArray());
-        Assert.Equal(60 * 2, chunks[1].Size);
-        Assert.Equal(pcm.AsSpan(20 * 2).ToArray(), bytes.AsSpan(chunks[1].Offset, chunks[1].Size).ToArray());
+        Assert.Equal(new[] { "fmt ", "LIST", "data" }, chunks.Select(c => c.Id).ToArray());
+        (string Id, int Offset, int Size) data = chunks[2];
+        Assert.Equal(60 * 2, data.Size);
+        Assert.Equal(pcm.AsSpan(20 * 2).ToArray(), bytes.AsSpan(data.Offset, data.Size).ToArray());
+    }
+
+    [Fact]
+    public async Task Split_Wav_EmbedsListInfoTags_AndProbeReadsThemBack()
+    {
+        const int sampleRate = 8000;
+        byte[] pcm = MakePattern(40 * 2, seed: 81);
+        string source = TempPath("tags.wav");
+        File.WriteAllBytes(source, BuildWav(pcm, channels: 1, sampleRate, bitsPerSample: 16));
+        var metadata = new TrackMetadata(3, 12, "Café Song", "Björk", "Albüm", "Album Ärtist", "Jazz", "2024");
+        string output = TempPath("tags-out.wav");
+
+        await _splitter.SplitAsync(source, output, TimeSpan.Zero, null, metadata);
+
+        byte[] bytes = File.ReadAllBytes(output);
+        List<(string Id, int Offset, int Size)> chunks = ReadWavChunks(bytes);
+        Assert.Equal(new[] { "fmt ", "LIST", "data" }, chunks.Select(c => c.Id).ToArray());
+        (string Id, int Offset, int Size) list = chunks[1];
+        Dictionary<string, string> info = ReadInfoChunk(bytes, list.Offset, list.Size);
+        Assert.Equal("Café Song", info["INAM"]);
+        Assert.Equal("Björk", info["IART"]);
+        Assert.Equal("Albüm", info["IPRD"]);
+        Assert.Equal("2024", info["ICRD"]);
+        Assert.Equal("Jazz", info["IGNR"]);
+        Assert.Equal("03/12", info["IPRT"]);
+
+        AudioSourceInfo outputInfo = await _splitter.ProbeAsync(output);
+        Assert.Equal(40, outputInfo.TotalSamples);
+        Assert.Equal("Café Song", outputInfo.Tags["title"]);
+        Assert.Equal("Björk", outputInfo.Tags["artist"]);
+        Assert.Equal("Albüm", outputInfo.Tags["album"]);
+        Assert.Equal("2024", outputInfo.Tags["date"]);
+        Assert.Equal("Jazz", outputInfo.Tags["genre"]);
+        Assert.Equal("03/12", outputInfo.Tags["track"]);
+    }
+
+    [Fact]
+    public async Task Split_Aiff_EmbedsId3Tags_AndProbeReadsThemBack()
+    {
+        const int sampleRate = 8000;
+        byte[] pcm = MakePattern(40 * 2, seed: 82);
+        string source = TempPath("tags.aiff");
+        File.WriteAllBytes(source, BuildAiff(pcm, channels: 1, sampleRate, bitsPerSample: 16));
+        var metadata = new TrackMetadata(3, 12, "Café Song", "Björk", "Albüm", "Album Ärtist", "Jazz", "2024");
+        string output = TempPath("tags-out.aiff");
+
+        await _splitter.SplitAsync(source, output, TimeSpan.Zero, null, metadata);
+
+        byte[] bytes = File.ReadAllBytes(output);
+        List<(string Id, int Offset, int Size)> chunks = ReadIffChunks(bytes, out string formType);
+        Assert.Equal("AIFF", formType);
+        Assert.Equal(new[] { "COMM", "ID3 ", "SSND" }, chunks.Select(c => c.Id).ToArray());
+        (string Id, int Offset, int Size) id3 = chunks[1];
+        Assert.Equal("ID3", Encoding.ASCII.GetString(bytes, id3.Offset, 3));
+        Assert.Equal(4, bytes[id3.Offset + 3]);
+
+        AudioSourceInfo outputInfo = await _splitter.ProbeAsync(output);
+        Assert.Equal(40, outputInfo.TotalSamples);
+        Assert.Equal("Café Song", outputInfo.Tags["title"]);
+        Assert.Equal("Björk", outputInfo.Tags["artist"]);
+        Assert.Equal("Albüm", outputInfo.Tags["album"]);
+        Assert.Equal("Album Ärtist", outputInfo.Tags["album_artist"]);
+        Assert.Equal("2024", outputInfo.Tags["date"]);
+        Assert.Equal("Jazz", outputInfo.Tags["genre"]);
+        Assert.Equal("03/12", outputInfo.Tags["track"]);
+    }
+
+    [Fact]
+    public async Task Split_EmptyMetadata_OmitsTagChunks()
+    {
+        const int sampleRate = 8000;
+        byte[] pcm = MakePattern(20 * 2, seed: 83);
+        var blank = new TrackMetadata(0, 0, string.Empty, string.Empty, null, null, null, null);
+
+        string wavSource = TempPath("blank.wav");
+        File.WriteAllBytes(wavSource, BuildWav(pcm, channels: 1, sampleRate, bitsPerSample: 16));
+        string wavOutput = TempPath("blank-out.wav");
+        await _splitter.SplitAsync(wavSource, wavOutput, TimeSpan.Zero, null, blank);
+        Assert.Equal(new[] { "fmt ", "data" }, ReadWavChunks(File.ReadAllBytes(wavOutput)).Select(c => c.Id).ToArray());
+
+        string aiffSource = TempPath("blank.aiff");
+        File.WriteAllBytes(aiffSource, BuildAiff(pcm, channels: 1, sampleRate, bitsPerSample: 16));
+        string aiffOutput = TempPath("blank-out.aiff");
+        await _splitter.SplitAsync(aiffSource, aiffOutput, TimeSpan.Zero, null, blank);
+        Assert.Equal(new[] { "COMM", "SSND" }, ReadIffChunks(File.ReadAllBytes(aiffOutput), out _).Select(c => c.Id).ToArray());
+    }
+
+    [Fact]
+    public async Task ProbeAsync_ReadsWavInfoTags_IncludingAfterAudio()
+    {
+        const int sampleRate = 8000;
+        byte[] pcm = MakePattern(30 * 2, seed: 84);
+        byte[] infoPayload = BuildInfoPayload(
+            ("INAM", "Info Title"),
+            ("IART", "Info Artist"),
+            ("IPRD", "Info Album"),
+            ("ICRD", "1999"),
+            ("IGNR", "Rock"),
+            ("ITRK", "02/10"));
+        string wavBefore = TempPath("src-info-before.wav");
+        File.WriteAllBytes(
+            wavBefore,
+            BuildWav(pcm, channels: 1, sampleRate, bitsPerSample: 16, chunksBeforeData: [("LIST", infoPayload)]));
+        string wavAfter = TempPath("src-info-after.wav");
+        File.WriteAllBytes(
+            wavAfter,
+            BuildWav(pcm, channels: 1, sampleRate, bitsPerSample: 16, chunksAfterData: [("LIST", infoPayload)]));
+
+        foreach (string path in new[] { wavBefore, wavAfter })
+        {
+            AudioSourceInfo info = await _splitter.ProbeAsync(path);
+            Assert.Equal(30, info.TotalSamples);
+            Assert.Equal("Info Title", info.Tags["title"]);
+            Assert.Equal("Info Artist", info.Tags["artist"]);
+            Assert.Equal("Info Album", info.Tags["album"]);
+            Assert.Equal("1999", info.Tags["date"]);
+            Assert.Equal("Rock", info.Tags["genre"]);
+            Assert.Equal("02/10", info.Tags["track"]);
+        }
+    }
+
+    [Fact]
+    public async Task ProbeAsync_ReadsWavId3Chunk_WithUtf16Frames()
+    {
+        const int sampleRate = 8000;
+        byte[] pcm = MakePattern(30 * 2, seed: 85);
+        byte[] id3 = BuildId3v23(
+            ("TIT2", "Id3 Title"),
+            ("TPE1", "Id3 Artist"),
+            ("TALB", "Id3 Album"),
+            ("TPE2", "Id3 Album Artist"),
+            ("TYER", "2001"),
+            ("TCON", "Ambient"),
+            ("TRCK", "04/09"));
+        string source = TempPath("src-id3.wav");
+        File.WriteAllBytes(
+            source,
+            BuildWav(pcm, channels: 1, sampleRate, bitsPerSample: 16, chunksBeforeData: [("id3 ", id3)]));
+
+        AudioSourceInfo info = await _splitter.ProbeAsync(source);
+
+        Assert.Equal(30, info.TotalSamples);
+        Assert.Equal("Id3 Title", info.Tags["title"]);
+        Assert.Equal("Id3 Artist", info.Tags["artist"]);
+        Assert.Equal("Id3 Album", info.Tags["album"]);
+        Assert.Equal("Id3 Album Artist", info.Tags["album_artist"]);
+        Assert.Equal("2001", info.Tags["date"]);
+        Assert.Equal("Ambient", info.Tags["genre"]);
+        Assert.Equal("04/09", info.Tags["track"]);
+    }
+
+    [Fact]
+    public async Task ProbeAsync_ReadsAiffNameAuthorAndTrailingId3Chunk()
+    {
+        const int sampleRate = 8000;
+        byte[] pcm = MakePattern(30 * 2, seed: 86);
+        byte[] id3 = BuildId3v23(("TIT2", "Tagged Title"), ("TPE2", "Tagged Album Artist"));
+        string withPlain = TempPath("src-aiff-plain.aiff");
+        File.WriteAllBytes(
+            withPlain,
+            BuildAiff(
+                pcm,
+                channels: 1,
+                sampleRate,
+                bitsPerSample: 16,
+                extraChunks: [("NAME", Encoding.UTF8.GetBytes("Named Title")), ("AUTH", Encoding.UTF8.GetBytes("Named Artist"))]));
+        string withId3 = TempPath("src-aiff-id3.aiff");
+        File.WriteAllBytes(
+            withId3,
+            BuildAiff(
+                pcm,
+                channels: 1,
+                sampleRate,
+                bitsPerSample: 16,
+                chunksAfterSsnd: [("ID3 ", id3)]));
+
+        AudioSourceInfo plainInfo = await _splitter.ProbeAsync(withPlain);
+        Assert.Equal("Named Title", plainInfo.Tags["title"]);
+        Assert.Equal("Named Artist", plainInfo.Tags["artist"]);
+
+        AudioSourceInfo id3Info = await _splitter.ProbeAsync(withId3);
+        Assert.Equal("Tagged Title", id3Info.Tags["title"]);
+        Assert.Equal("Tagged Album Artist", id3Info.Tags["album_artist"]);
     }
 
     [Theory]
@@ -262,10 +447,10 @@ public class PcmAudioSplitterTests : IDisposable
         byte[] bytes = File.ReadAllBytes(output);
         List<(string Id, int Offset, int Size)> chunks = ReadIffChunks(bytes, out string formType);
         Assert.Equal("AIFF", formType);
-        Assert.Equal(new[] { "COMM", "SSND" }, chunks.Select(c => c.Id).ToArray());
+        Assert.Equal(new[] { "COMM", "ID3 ", "SSND" }, chunks.Select(c => c.Id).ToArray());
 
         (string Id, int Offset, int Size) comm = chunks[0];
-        (string Id, int Offset, int Size) ssnd = chunks[1];
+        (string Id, int Offset, int Size) ssnd = chunks[2];
         Assert.Equal(18, comm.Size);
         Assert.Equal(channels, BinaryPrimitives.ReadInt16BigEndian(bytes.AsSpan(comm.Offset)));
         Assert.Equal(45, BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(comm.Offset + 2)));
@@ -313,10 +498,10 @@ public class PcmAudioSplitterTests : IDisposable
         byte[] bytes = File.ReadAllBytes(output);
         List<(string Id, int Offset, int Size)> chunks = ReadIffChunks(bytes, out string formType);
         Assert.Equal("AIFC", formType);
-        Assert.Equal(new[] { "FVER", "COMM", "SSND" }, chunks.Select(c => c.Id).ToArray());
+        Assert.Equal(new[] { "FVER", "COMM", "ID3 ", "SSND" }, chunks.Select(c => c.Id).ToArray());
 
         (string Id, int Offset, int Size) comm = chunks[1];
-        (string Id, int Offset, int Size) ssnd = chunks[2];
+        (string Id, int Offset, int Size) ssnd = chunks[3];
         Assert.Equal(28, comm.Size);
         Assert.Equal("sowt", Encoding.ASCII.GetString(bytes, comm.Offset + 18, 4));
         Assert.Equal(30, BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(comm.Offset + 2)));
@@ -375,8 +560,8 @@ public class PcmAudioSplitterTests : IDisposable
 
         byte[] wavBytes = File.ReadAllBytes(wavOutput);
         List<(string Id, int Offset, int Size)> wavChunks = ReadWavChunks(wavBytes);
-        Assert.Equal(5, wavChunks[1].Size);
-        Assert.Equal(44 + 5 + 1, wavBytes.Length);
+        Assert.Equal(5, wavChunks.Single(c => c.Id == "data").Size);
+        Assert.Equal(wavChunks.Single(c => c.Id == "data").Offset + 5 + 1, wavBytes.Length);
         Assert.Equal(0, wavBytes[^1]);
         Assert.Equal(5, (await _splitter.ProbeAsync(wavOutput)).TotalSamples);
         Assert.Equal("pcm_u8", (await _splitter.ProbeAsync(wavOutput)).Codec);
@@ -444,7 +629,7 @@ public class PcmAudioSplitterTests : IDisposable
         byte[] wavBytes = File.ReadAllBytes(wavOutput);
         List<(string Id, int Offset, int Size)> wavChunks = ReadWavChunks(wavBytes);
         Assert.Equal(0, wavChunks.Single(c => c.Id == "data").Size);
-        Assert.Equal(44, wavBytes.Length);
+        Assert.Equal(wavChunks.Single(c => c.Id == "data").Offset, wavBytes.Length);
         AudioSourceInfo wavInfo = await _splitter.ProbeAsync(wavOutput);
         Assert.Equal(0, wavInfo.TotalSamples);
         Assert.Equal("pcm_s16le", wavInfo.Codec);
@@ -805,6 +990,86 @@ public class PcmAudioSplitterTests : IDisposable
         return file;
     }
 
+    private static byte[] BuildInfoPayload(params (string Id, string Value)[] entries)
+    {
+        using MemoryStream payload = new();
+        payload.Write("INFO"u8);
+        Span<byte> size = stackalloc byte[4];
+        foreach ((string id, string value) in entries)
+        {
+            byte[] text = Encoding.UTF8.GetBytes(value);
+            payload.Write(Encoding.ASCII.GetBytes(id));
+            BinaryPrimitives.WriteUInt32LittleEndian(size, (uint)(text.Length + 1));
+            payload.Write(size);
+            payload.Write(text);
+            payload.WriteByte(0);
+            if (((text.Length + 1) & 1) != 0)
+            {
+                payload.WriteByte(0);
+            }
+        }
+
+        return payload.ToArray();
+    }
+
+    private static Dictionary<string, string> ReadInfoChunk(byte[] bytes, int offset, int size)
+    {
+        Dictionary<string, string> tags = new(StringComparer.Ordinal);
+        Assert.Equal("INFO", Encoding.ASCII.GetString(bytes, offset, 4));
+        int pos = offset + 4;
+        int end = offset + size;
+        while (pos + 8 <= end)
+        {
+            string id = Encoding.ASCII.GetString(bytes, pos, 4);
+            int length = (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(pos + 4));
+            int dataStart = pos + 8;
+            Assert.InRange(dataStart + length, dataStart, end);
+            int textLength = length;
+            while (textLength > 0 && bytes[dataStart + textLength - 1] == 0)
+            {
+                textLength--;
+            }
+
+            tags[id] = Encoding.UTF8.GetString(bytes, dataStart, textLength);
+            pos = dataStart + length + (length & 1);
+        }
+
+        Assert.Equal(end, pos);
+        return tags;
+    }
+
+    private static byte[] BuildId3v23(params (string Id, string Value)[] frames)
+    {
+        using MemoryStream body = new();
+        foreach ((string id, string value) in frames)
+        {
+            byte[] text = Encoding.Unicode.GetBytes(value);
+            int payloadSize = 3 + text.Length; // encoding + BOM + text
+            byte[] frame = new byte[10 + payloadSize];
+            Encoding.ASCII.GetBytes(id).CopyTo(frame, 0);
+            BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(4), (uint)payloadSize);
+            frame[10] = 1; // UTF-16 with BOM
+            frame[11] = 0xFF;
+            frame[12] = 0xFE;
+            text.CopyTo(frame, 13);
+            body.Write(frame);
+        }
+
+        byte[] bodyBytes = body.ToArray();
+        byte[] tag = new byte[10 + bodyBytes.Length];
+        Encoding.ASCII.GetBytes("ID3").CopyTo(tag, 0);
+        tag[3] = 3;
+        tag[4] = 0;
+        tag[5] = 0;
+        int size = bodyBytes.Length;
+        tag[6] = (byte)((size >> 21) & 0x7F);
+        tag[7] = (byte)((size >> 14) & 0x7F);
+        tag[8] = (byte)((size >> 7) & 0x7F);
+        tag[9] = (byte)(size & 0x7F);
+        bodyBytes.CopyTo(tag, 10);
+        return tag;
+    }
+
     private static byte[] BuildAiff(
         byte[] pcm,
         int channels,
@@ -813,7 +1078,8 @@ public class PcmAudioSplitterTests : IDisposable
         bool aifc = false,
         string compression = "NONE",
         bool includeFver = false,
-        (string Id, byte[] Payload)[]? extraChunks = null)
+        (string Id, byte[] Payload)[]? extraChunks = null,
+        (string Id, byte[] Payload)[]? chunksAfterSsnd = null)
     {
         int blockAlign = channels * Math.Max(1, bitsPerSample / 8);
         int numFrames = bitsPerSample >= 8 ? pcm.Length / blockAlign : 0;
@@ -847,6 +1113,10 @@ public class PcmAudioSplitterTests : IDisposable
 
         WriteChunkBigEndian(chunks, "COMM", comm);
         WriteChunkBigEndian(chunks, "SSND", ssnd);
+        foreach ((string id, byte[] payload) in chunksAfterSsnd ?? [])
+        {
+            WriteChunkBigEndian(chunks, id, payload);
+        }
 
         byte[] body = chunks.ToArray();
         byte[] file = new byte[12 + body.Length];

@@ -75,11 +75,60 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             "-v", "error",
             "-select_streams", "a:0",
             "-show_entries",
-            "stream=codec_name,sample_rate,channels,bits_per_sample,bits_per_raw_sample,duration_ts,duration,time_base:format=duration",
+            "stream=codec_name,sample_rate,channels,bits_per_sample,bits_per_raw_sample,duration_ts,duration,time_base:format=duration:format_tags:stream_tags",
             "-of", "json",
             Path.GetFullPath(source),
         ];
         Assert.Equal<string>(expectedArgs, request.Arguments);
+    }
+
+    [Fact]
+    public async Task ProbeAsync_Tags_NormalizesNamesAndPrefersFormatTags()
+    {
+        string source = CreateSource();
+        const string json = """
+            {
+              "streams": [
+                {
+                  "codec_name": "flac",
+                  "sample_rate": "44100",
+                  "channels": 2,
+                  "duration": "10.0",
+                  "tags": {
+                    "title": "Stream Title",
+                    "artist": "Stream Artist",
+                    "track": "02/09",
+                    "genre": "Stream Genre"
+                  }
+                }
+              ],
+              "format": {
+                "duration": "10.0",
+                "tags": {
+                  "TITLE": "Format Title",
+                  "Artist": "Format Artist",
+                  "album": "Format Album",
+                  "ALBUM ARTIST": "Format Album Artist",
+                  "date": "2020",
+                  "GENRE": "Format Genre",
+                  "comment": "Format Comment"
+                }
+              }
+            }
+            """;
+        var runner = new FakeProcessRunner().Respond(new ProcessResult(0, json, string.Empty));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner);
+
+        AudioSourceInfo info = await splitter.ProbeAsync(source);
+
+        Assert.Equal("Format Title", info.Tags["title"]);
+        Assert.Equal("Format Artist", info.Tags["artist"]);
+        Assert.Equal("Format Album", info.Tags["album"]);
+        Assert.Equal("Format Album Artist", info.Tags["album_artist"]);
+        Assert.Equal("2020", info.Tags["date"]);
+        Assert.Equal("Format Genre", info.Tags["genre"]);
+        Assert.Equal("02/09", info.Tags["track"]);
+        Assert.Equal("Format Comment", info.Tags["comment"]);
     }
 
     [Fact]

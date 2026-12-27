@@ -52,7 +52,7 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
         "-v", "error",
         "-select_streams", "a:0",
         "-show_entries",
-        "stream=codec_name,sample_rate,channels,bits_per_sample,bits_per_raw_sample,duration_ts,duration,time_base:format=duration",
+        "stream=codec_name,sample_rate,channels,bits_per_sample,bits_per_raw_sample,duration_ts,duration,time_base:format=duration:format_tags:stream_tags",
         "-of", "json",
     ];
 
@@ -176,7 +176,41 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
                 sampleRate,
                 channels,
                 bitsPerSample,
-                codec.Trim());
+                codec.Trim())
+            {
+                Tags = ReadTags(root, stream),
+            };
+        }
+    }
+
+    private static Dictionary<string, string> ReadTags(JsonElement root, JsonElement stream)
+    {
+        Dictionary<string, string> formatTags = AudioTags.CreateDictionary();
+        if (root.TryGetProperty("format", out JsonElement format)
+            && format.ValueKind == JsonValueKind.Object
+            && format.TryGetProperty("tags", out JsonElement formatTagElement)
+            && formatTagElement.ValueKind == JsonValueKind.Object)
+        {
+            CollectTags(formatTagElement, formatTags);
+        }
+
+        if (stream.TryGetProperty("tags", out JsonElement streamTagElement)
+            && streamTagElement.ValueKind == JsonValueKind.Object)
+        {
+            CollectTags(streamTagElement, formatTags);
+        }
+
+        return formatTags;
+    }
+
+    private static void CollectTags(JsonElement tagElement, Dictionary<string, string> tags)
+    {
+        foreach (JsonProperty property in tagElement.EnumerateObject())
+        {
+            if (property.Value.ValueKind == JsonValueKind.String)
+            {
+                AudioTags.AddIfMissing(tags, property.Name, property.Value.GetString());
+            }
         }
     }
 
@@ -353,7 +387,7 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
         AddMetadata(arguments, "artist", metadata.Performer);
         AddMetadata(arguments, "album", metadata.Album);
         AddMetadata(arguments, "album_artist", metadata.AlbumPerformer);
-        AddMetadata(arguments, "track", FormatTrackNumber(metadata));
+        AddMetadata(arguments, "track", AudioTags.FormatTrackNumber(metadata));
         AddMetadata(arguments, "date", metadata.Date);
         AddMetadata(arguments, "genre", metadata.Genre);
 
@@ -373,18 +407,6 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
 
         arguments.Add("-metadata");
         arguments.Add($"{key}={value}");
-    }
-
-    private static string? FormatTrackNumber(TrackMetadata metadata)
-    {
-        if (metadata.TrackNumber <= 0)
-        {
-            return null;
-        }
-
-        return metadata.TrackTotal > 0
-            ? string.Create(CultureInfo.InvariantCulture, $"{metadata.TrackNumber:00}/{metadata.TrackTotal:00}")
-            : metadata.TrackNumber.ToString("00", CultureInfo.InvariantCulture);
     }
 
     private static string FormatSeconds(TimeSpan value) =>

@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Text;
 using CueSplit.Core.Audio;
 
 namespace CueSplit.Core.Tests;
@@ -452,6 +454,177 @@ public class SplitServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task SplitAsync_MissingCueFields_FallsBackToSourceTags()
+    {
+        const string cue = """
+            FILE "album.wav" WAVE
+              TRACK 01 AUDIO
+                TITLE "Cue Title"
+                INDEX 01 00:00:00
+              TRACK 02 AUDIO
+                INDEX 01 00:01:00
+            """;
+        string cuePath = CreateCue("album.cue", cue);
+        CreateSource("album.wav");
+
+        Dictionary<string, string> sourceTags = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["title"] = "Source Title",
+            ["artist"] = "Source Artist",
+            ["album"] = "Source Album",
+            ["album_artist"] = "Source Album Artist",
+            ["genre"] = "Source Genre",
+            ["date"] = "1999",
+        };
+        FakeSplitter splitter = new(TimeSpan.FromSeconds(100))
+        {
+            ProbeFunc = path => new AudioSourceInfo(Path.GetFullPath(path), 100 * 44100, 44100, 2, 16, "pcm_s16le")
+            {
+                Tags = sourceTags,
+            },
+        };
+
+        SplitResult result = await new SplitService([splitter]).SplitAsync(cuePath, new SplitOptions(Path.Combine(_root, "out")));
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(2, splitter.Calls.Count);
+
+        TrackMetadata first = splitter.Calls[0].Metadata;
+        Assert.Equal("Cue Title", first.Title);
+        Assert.Equal("Source Artist", first.Performer);
+        Assert.Equal("Source Album", first.Album);
+        Assert.Equal("Source Album Artist", first.AlbumPerformer);
+        Assert.Equal("Source Genre", first.Genre);
+        Assert.Equal("1999", first.Date);
+
+        // The source has multiple tracks, so its TITLE tag cannot name individual tracks.
+        TrackMetadata second = splitter.Calls[1].Metadata;
+        Assert.Equal("Track 02", second.Title);
+        Assert.Equal("Source Album", second.Album);
+    }
+
+    [Fact]
+    public async Task SplitAsync_CueMetadata_OverridesSourceTags()
+    {
+        const string cue = """
+            REM GENRE "Cue Genre"
+            REM DATE 2001
+            PERFORMER "Cue Performer"
+            TITLE "Cue Album"
+            FILE "album.wav" WAVE
+              TRACK 01 AUDIO
+                TITLE "Cue Title"
+                INDEX 01 00:00:00
+            """;
+        string cuePath = CreateCue("album.cue", cue);
+        CreateSource("album.wav");
+
+        Dictionary<string, string> sourceTags = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["title"] = "Source Title",
+            ["artist"] = "Source Artist",
+            ["album"] = "Source Album",
+            ["album_artist"] = "Source Album Artist",
+            ["genre"] = "Source Genre",
+            ["date"] = "1999",
+        };
+        FakeSplitter splitter = new(TimeSpan.FromSeconds(100))
+        {
+            ProbeFunc = path => new AudioSourceInfo(Path.GetFullPath(path), 100 * 44100, 44100, 2, 16, "pcm_s16le")
+            {
+                Tags = sourceTags,
+            },
+        };
+
+        await new SplitService([splitter]).SplitAsync(cuePath, new SplitOptions(Path.Combine(_root, "out")));
+
+        TrackMetadata metadata = Assert.Single(splitter.Calls).Metadata;
+        Assert.Equal("Cue Title", metadata.Title);
+        Assert.Equal("Cue Performer", metadata.Performer);
+        Assert.Equal("Cue Album", metadata.Album);
+        Assert.Equal("Cue Performer", metadata.AlbumPerformer);
+        Assert.Equal("Cue Genre", metadata.Genre);
+        Assert.Equal("2001", metadata.Date);
+    }
+
+    [Fact]
+    public async Task SplitAsync_SingleTrackSourceWithoutCueTitle_UsesSourceTitle()
+    {
+        const string cue = """
+            FILE "album.wav" WAVE
+              TRACK 01 AUDIO
+                INDEX 01 00:00:00
+            """;
+        string cuePath = CreateCue("album.cue", cue);
+        CreateSource("album.wav");
+
+        Dictionary<string, string> sourceTags = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["title"] = "Original Title",
+            ["artist"] = "Original Artist",
+        };
+        FakeSplitter splitter = new(TimeSpan.FromSeconds(10))
+        {
+            ProbeFunc = path => new AudioSourceInfo(Path.GetFullPath(path), 10 * 44100, 44100, 2, 16, "pcm_s16le")
+            {
+                Tags = sourceTags,
+            },
+        };
+
+        SplitResult result = await new SplitService([splitter]).SplitAsync(cuePath, new SplitOptions(Path.Combine(_root, "out")));
+
+        TrackMetadata metadata = Assert.Single(splitter.Calls).Metadata;
+        Assert.Equal("Original Title", metadata.Title);
+        Assert.Equal("Original Artist", metadata.Performer);
+        Assert.Equal("Original Title", result.Tracks[0].Title);
+    }
+
+    [Fact]
+    public async Task SplitAsync_RealWav_WithInfoTags_FallsBackToSourceTags()
+    {
+        const int sampleRate = 8000;
+        short[] samples = Enumerable.Range(0, sampleRate).Select(i => (short)(i - 4000)).ToArray();
+        string sourcePath = Path.Combine(_root, "album.wav");
+        WritePcm16Wav(
+            sourcePath,
+            sampleRate,
+            samples,
+            [
+                ("INAM", "Source Title"),
+                ("IART", "Source Artist"),
+                ("IPRD", "Source Album"),
+                ("ICRD", "1998"),
+                ("IGNR", "Ambient"),
+                ("IPRT", "05/10"),
+            ]);
+
+        const string cue = """
+            FILE "album.wav" WAVE
+              TRACK 01 AUDIO
+                TITLE "Track One"
+                INDEX 01 00:00:00
+            """;
+        string cuePath = CreateCue("album.cue", cue);
+        string outDir = Path.Combine(_root, "out-info");
+        byte[] sourceBefore = File.ReadAllBytes(sourcePath);
+        PcmAudioSplitter pcm = new();
+
+        SplitResult result = await new SplitService([pcm]).SplitAsync(cuePath, new SplitOptions(outDir));
+
+        Assert.True(result.Succeeded);
+        string output = Path.Combine(outDir, "01 - Track One.wav");
+        Assert.Equal(output, result.Tracks[0].OutputPath);
+        AudioSourceInfo info = await pcm.ProbeAsync(output);
+        Assert.Equal("Track One", info.Tags["title"]);
+        Assert.Equal("Source Artist", info.Tags["artist"]);
+        Assert.Equal("Source Album", info.Tags["album"]);
+        Assert.Equal("1998", info.Tags["date"]);
+        Assert.Equal("Ambient", info.Tags["genre"]);
+        Assert.Equal("01/01", info.Tags["track"]);
+        Assert.Equal(sourceBefore, File.ReadAllBytes(sourcePath));
+    }
+
+    [Fact]
     public async Task SplitAsync_RealWav_WithPcmSplitter_WritesSampleExactTracks()
     {
         const int sampleRate = 8000;
@@ -498,14 +671,20 @@ public class SplitServiceTests : IDisposable
         Assert.Equal(sourceBefore, File.ReadAllBytes(sourcePath));
     }
 
-    private static void WritePcm16Wav(string path, int sampleRate, short[] samples)
+    private static void WritePcm16Wav(
+        string path,
+        int sampleRate,
+        short[] samples,
+        (string Id, string Value)[]? infoEntries = null)
     {
         int dataBytes = samples.Length * 2;
+        byte[] infoPayload = infoEntries is null ? [] : BuildInfoPayload(infoEntries);
+        int infoChunkBytes = infoPayload.Length == 0 ? 0 : 8 + infoPayload.Length;
         using FileStream stream = File.Create(path);
         using BinaryWriter writer = new(stream);
 
         writer.Write("RIFF"u8);
-        writer.Write(36 + dataBytes);
+        writer.Write(4 + (8 + 16) + infoChunkBytes + (8 + dataBytes));
         writer.Write("WAVE"u8);
         writer.Write("fmt "u8);
         writer.Write(16);
@@ -515,6 +694,13 @@ public class SplitServiceTests : IDisposable
         writer.Write(sampleRate * 2);
         writer.Write((short)2);
         writer.Write((short)16);
+        if (infoPayload.Length > 0)
+        {
+            writer.Write("LIST"u8);
+            writer.Write(infoPayload.Length);
+            writer.Write(infoPayload);
+        }
+
         writer.Write("data"u8);
         writer.Write(dataBytes);
         foreach (short sample in samples)
@@ -523,12 +709,48 @@ public class SplitServiceTests : IDisposable
         }
     }
 
+    private static byte[] BuildInfoPayload((string Id, string Value)[] entries)
+    {
+        using MemoryStream payload = new();
+        payload.Write("INFO"u8);
+        Span<byte> size = stackalloc byte[4];
+        foreach ((string id, string value) in entries)
+        {
+            byte[] text = Encoding.UTF8.GetBytes(value);
+            payload.Write(Encoding.ASCII.GetBytes(id));
+            BinaryPrimitives.WriteUInt32LittleEndian(size, (uint)(text.Length + 1));
+            payload.Write(size);
+            payload.Write(text);
+            payload.WriteByte(0);
+            if (((text.Length + 1) & 1) != 0)
+            {
+                payload.WriteByte(0);
+            }
+        }
+
+        return payload.ToArray();
+    }
+
     private static short[] ReadPcm16Samples(string path)
     {
         byte[] bytes = File.ReadAllBytes(path);
-        short[] samples = new short[(bytes.Length - 44) / 2];
-        Buffer.BlockCopy(bytes, 44, samples, 0, samples.Length * 2);
-        return samples;
+        int pos = 12;
+        while (pos + 8 <= bytes.Length)
+        {
+            string id = Encoding.ASCII.GetString(bytes, pos, 4);
+            int size = BitConverter.ToInt32(bytes, pos + 4);
+            int dataStart = pos + 8;
+            if (id == "data")
+            {
+                short[] samples = new short[size / 2];
+                Buffer.BlockCopy(bytes, dataStart, samples, 0, size);
+                return samples;
+            }
+
+            pos = dataStart + size + (size & 1);
+        }
+
+        throw new InvalidOperationException($"No data chunk in '{path}'.");
     }
 
     private string CreateCue(string fileName, string content)
