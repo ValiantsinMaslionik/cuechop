@@ -22,6 +22,7 @@ Milestone 1 (scaffold + cue parsing + track list UI) and Milestone 2 (split engi
 - `tests/CueSplit.Core.Tests/` — xUnit tests for Core. Test classes per component plus `SplitServiceTests` (fake + real PCM end-to-end) and `FfmpegIntegrationTests` (real ffmpeg; returns immediately when `FfmpegLocator.Locate()` is `null`).
 - `tests/UiSmoke/run-ui-smoke.ps1` — committed end-to-end UI Automation smoke suite (single cue + template + recents + verification statuses, all three pregap modes with exact duration checks, multi-`FILE` sheets, batch splitting, FLAC verify/MP3 no-verify). Run with `powershell -NoProfile -ExecutionPolicy Bypass -File tests\UiSmoke\run-ui-smoke.ps1 -Exe <path\to\CueSplit.exe>`; it backs up and restores `%LOCALAPPDATA%\CueSplit\recent.txt`.
 - `README.md` — user-facing overview, download/build instructions, and the UI smoke suite command.
+- `.github/workflows/ci.yml` — GitHub Actions CI: on every push to `main` it builds (Release), runs the tests (with a real ffmpeg installed for the backend integration tests), publishes both profiles, and uploads the binaries as workflow artifacts.
 - `docs/ARCHITECTURE.md` — the design & architecture spec (invariants, component design, data flows, extension points). Keep it in sync with structural changes.
 
 ## Commands

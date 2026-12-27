@@ -42,6 +42,10 @@ dotnet run --project src/CueSplit
 
 Design and architecture are documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — read it before making structural changes.
 
+## CI
+
+Every push to `main` runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml): Release build, the full test suite (with a real ffmpeg installed so the backend integration tests run), and both publish profiles. The resulting binaries (`CueSplit.exe` single-file, the Native AOT folder, and its zip) are uploaded as workflow artifacts on the run page.
+
 Layout:
 
 - `src/CueSplit.Core/` — platform-neutral library: cue parsing, split planning/naming, `SplitService` orchestration, PCM and ffmpeg audio backends, `RecentFiles`.
