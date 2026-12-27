@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using System.IO;
 using CueSplit.Core;
 using CueSplit.Core.Audio;
@@ -13,7 +12,7 @@ namespace CueSplit;
 
 public sealed partial class MainWindow : Window
 {
-    private readonly ObservableCollection<TrackItem> _tracks = [];
+    private readonly List<TrackItem> _tracks = [];
     private string? _cuePath;
     private string? _outputDirectory;
     private CancellationTokenSource? _splitCts;
@@ -28,8 +27,6 @@ public sealed partial class MainWindow : Window
         SetTitleBar(AppTitleBar);
         SystemBackdrop = new MicaBackdrop();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1080, 820));
-
-        TracksList.ItemsSource = _tracks;
     }
 
     private async void OpenButton_Click(object sender, RoutedEventArgs e)
@@ -113,9 +110,15 @@ public sealed partial class MainWindow : Window
 
         _cuePath = Path.GetFullPath(path);
         _tracks.Clear();
+        TracksList.Items.Clear();
         foreach (CueTrack track in sheet.Tracks)
         {
-            _tracks.Add(TrackItem.From(sheet, track));
+            TrackItem item = TrackItem.From(sheet, track);
+            _tracks.Add(item);
+
+            // Add through Items rather than ItemsSource: CsWinRT's Native AOT support does not
+            // expose managed collections such as ObservableCollection<T> as IBindableVector.
+            TracksList.Items.Add(item);
         }
 
         string fileName = Path.GetFileName(path);
