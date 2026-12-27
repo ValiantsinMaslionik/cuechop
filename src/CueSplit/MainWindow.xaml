@@ -333,12 +333,12 @@
                                 <TextBlock Text="{x:Bind Number}"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                            FontFamily="Consolas"
-                                           FontSize="15"
+                                           FontSize="14"
                                            VerticalAlignment="Center" />
 
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                     <TextBlock Text="{x:Bind Title}"
-                                               FontSize="15"
+                                               FontSize="14"
                                                TextTrimming="CharacterEllipsis" />
                                     <TextBlock Text="{x:Bind Subtitle}"
                                                Visibility="{x:Bind SubtitleVisibility}"
@@ -350,7 +350,7 @@
                                 <TextBlock Grid.Column="2"
                                            Text="{x:Bind SourceFile}"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                           FontSize="13"
+                                           FontSize="14"
                                            MaxWidth="220"
                                            TextTrimming="CharacterEllipsis"
                                            VerticalAlignment="Center" />
@@ -359,7 +359,7 @@
                                            Text="{x:Bind Status, Mode=OneWay}"
                                            Visibility="{x:Bind StatusVisibility, Mode=OneWay}"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                           FontSize="13"
+                                           FontSize="14"
                                            VerticalAlignment="Center" />
 
                                 <TextBlock Grid.Column="4"
