@@ -332,7 +332,7 @@ Write track → (PCM) re-read payload & compare bytes against source range, or (
 
 ### 8.3 Versioning
 
-Build number format **`YYMM.NN`**: last two digits of the year, two-digit month, sequential build counter within the month (starts at 01). CI computes `NN` as the number of workflow runs created in the current month (including the running one) and publishes with `-p:Version=YY.MM.NN -p:InformationalVersion=YYMM.NN -p:BuildNumber=YYMM.NN`; `IncludeSourceRevisionInInformationalVersion=false` keeps `ProductVersion` exactly `YYMM.NN` (no `+commit` suffix). The zip and the uploaded artifact are named `CueSplit-YYMM.NN-win-x64`. Local publishes default `BuildNumber=$(Version)` (1.0.0).
+Build number format **`YYMM.NN`**: last two digits of the year, two-digit month, sequential build counter within the month (starts at 01). The manually triggered **Publish** workflow computes `NN` as the number of successful non-PR-check workflow runs created this month + 1 (merge builds and previous publishes; failed runs and PR checks never consume numbers) and publishes with `-p:Version=YY.MM.NN -p:InformationalVersion=YYMM.NN -p:BuildNumber=YYMM.NN`; `IncludeSourceRevisionInInformationalVersion=false` keeps `ProductVersion` exactly `YYMM.NN` (no `+commit` suffix). The zip and the uploaded artifact are named `CueSplit-YYMM.NN-win-x64`. Local publishes default `BuildNumber=$(Version)` (1.0.0).
 
 ### 8.4 Supported platforms / runtime
 

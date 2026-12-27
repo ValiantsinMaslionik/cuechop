@@ -12,10 +12,10 @@ cuesplit reads that sheet and splits the audio into separate track files — cle
 
 ## Download
 
-Builds are published automatically on every release: grab the latest one from the **Actions** page — https://github.com/ValiantsinMaslionik/cuesplit/actions
+Builds are published on demand via the **Publish** workflow on the Actions page — https://github.com/ValiantsinMaslionik/cuesplit/actions
 
-1. Open the most recent run of the **Release** workflow.
-2. Download the `CueSplit-YYMM.NN-win-x64` artifact.
+1. Open the **Publish** workflow and press **Run workflow**.
+2. When the run finishes, download the `CueSplit-YYMM.NN-win-x64` artifact.
 3. Unzip it — inside is a single `CueSplit.exe`. Run it. Nothing to install.
 
 Build numbers look like `2612.04`: year, month, and the build's sequence number that month.
