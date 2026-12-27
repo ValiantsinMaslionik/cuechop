@@ -1,4 +1,4 @@
-# cuesplit — CUE Sheet Audio Splitter for Windows
+# CueSplit — CUE Sheet Audio Splitter for Windows
 
 **Split a single-file album (FLAC, WAV, AIFF, MP3, APE, …) into perfectly tagged individual tracks with a `.cue` sheet — free, open source, and lossless.**
 
@@ -12,13 +12,7 @@ cuesplit is a free, open-source cue sheet splitter for Windows 10 and 11. It rea
 
 ## Download
 
-Builds are published on demand via the **Publish** workflow on the [Actions page](https://github.com/ValiantsinMaslionik/cuesplit/actions/workflows/publish.yml).
-
-1. Open the **Publish** workflow and press **Run workflow**.
-2. When the run finishes, download the `CueSplit-YYMM.NN-win-x64` artifact.
-3. Unzip it — inside is a single `CueSplit.exe`. Run it. Nothing to install.
-
-Build numbers look like `2612.04`: year, month, and the build's sequence number that month.
+Open latest build on [this page](https://github.com/ValiantsinMaslionik/cuesplit/actions/workflows/publish.yml) and download attached archive.
 
 ## Requirements
 
@@ -26,18 +20,6 @@ Build numbers look like `2612.04`: year, month, and the build's sequence number 
 - Compressed formats (FLAC, MP3, AAC, Opus, APE, …) need [ffmpeg](https://ffmpeg.org) installed on your machine; the app finds it automatically. Plain WAV/AIFF albums work without it.
 
 Split FLAC, WAV, AIFF, MP3, AAC, Opus, ALAC, WavPack, TTA, and APE albums on Windows — free and open source (GPLv3).
-
-## For developers
-
-Built with C#, .NET 10, WinUI 3, and the Windows App SDK.
-
-```powershell
-dotnet build CueSplit.slnx     # build everything
-dotnet test CueSplit.slnx      # unit + integration tests
-dotnet run --project src/CueSplit
-```
-
-Architecture and design are documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); there's also an end-to-end UI smoke suite at `tests/UiSmoke/run-ui-smoke.ps1`.
 
 ## License
 
