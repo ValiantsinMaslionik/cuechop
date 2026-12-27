@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.IO;
 using CueSplit.Core;
 using CueSplit.Core.Audio;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
@@ -13,14 +15,31 @@ namespace CueSplit;
 public sealed partial class MainWindow : Window
 {
     private readonly List<TrackItem> _tracks = [];
+    private readonly RecentFiles _recent;
+    private readonly string _recentStorePath;
+    private CueSheet? _sheet;
     private string? _cuePath;
     private string? _outputDirectory;
+    private string? _lastOutputDirectory;
     private CancellationTokenSource? _splitCts;
     private bool _isSplitting;
 
     public MainWindow()
     {
         InitializeComponent();
+
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrEmpty(localAppData))
+        {
+            localAppData = Path.GetTempPath();
+        }
+
+        _recentStorePath = Path.Combine(localAppData, "CueSplit", "recent.txt");
+        _recent = RecentFiles.Load(_recentStorePath);
+
+        NameTemplateBox.PlaceholderText = TrackFileNameBuilder.DefaultTemplate;
+        NameTemplateHint.Text = "Tokens: {track}, {track:00}, {title}, {performer}, {album}. Leave empty to use the default.";
+        UpdateRecentButton();
 
         Title = "cuesplit";
         ExtendsContentIntoTitleBar = true;
@@ -108,6 +127,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        _sheet = sheet;
         _cuePath = Path.GetFullPath(path);
         _tracks.Clear();
         TracksList.Items.Clear();
@@ -137,14 +157,180 @@ public sealed partial class MainWindow : Window
         SplitProgressBar.Value = 0;
         SplitProgressBar.Visibility = Visibility.Collapsed;
         CancelButton.Visibility = Visibility.Collapsed;
+        OpenOutputButton.Visibility = Visibility.Collapsed;
+        _lastOutputDirectory = null;
         SplitButton.IsEnabled = true;
 
         ErrorBar.IsOpen = false;
         EmptyState.Visibility = Visibility.Collapsed;
         LoadedState.Visibility = Visibility.Visible;
+        UpdateNamePreview();
+        AddRecent(_cuePath);
+
         StatusText.Text = $"Loaded {fileName} — {sheet.TrackCount} tracks from {sheet.Files.Count} source file(s)";
         Title = $"{albumTitle} — cuesplit";
         AppTitleBar.Title = Title;
+    }
+
+    private void NameTemplateBox_TextChanged(object sender, TextChangedEventArgs e) => UpdateNamePreview();
+
+    private void PregapCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateNamePreview();
+
+    private PregapHandling SelectedPregap => PregapCombo.SelectedIndex switch
+    {
+        1 => PregapHandling.PrependToNextTrack,
+        2 => PregapHandling.RemoveGaps,
+        _ => PregapHandling.AppendToPreviousTrack,
+    };
+
+    private string? SelectedNameTemplate =>
+        string.IsNullOrWhiteSpace(NameTemplateBox.Text) ? null : NameTemplateBox.Text.Trim();
+
+    private void UpdateNamePreview()
+    {
+        if (_sheet is null || NamePreviewText is null)
+        {
+            return;
+        }
+
+        try
+        {
+            SplitPlan plan = SplitPlanner.CreatePlan(_sheet, SelectedPregap, SelectedNameTemplate);
+            PlannedTrack? first = plan.Tracks.FirstOrDefault(t => t.Track.IsAudio);
+            NamePreviewText.Text = first is null
+                ? "No audio tracks to write."
+                : $"First file: {first.OutputFileName}";
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            NamePreviewText.Text = "This template cannot be applied to the current cue sheet.";
+        }
+
+        NamePreviewText.Visibility = Visibility.Visible;
+    }
+
+    private void UpdateRecentButton()
+    {
+        RecentButton.IsEnabled = !_isSplitting && _recent.Items.Count > 0;
+    }
+
+    private void AddRecent(string path)
+    {
+        if (_recent.Add(path))
+        {
+            SaveRecent();
+        }
+
+        UpdateRecentButton();
+    }
+
+    private void RemoveRecent(string path)
+    {
+        if (_recent.Remove(path))
+        {
+            SaveRecent();
+        }
+
+        UpdateRecentButton();
+    }
+
+    private void SaveRecent()
+    {
+        try
+        {
+            _recent.Save(_recentStorePath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            // The recent list is best-effort; a read-only profile must not break opening or splitting.
+        }
+    }
+
+    private void RecentMenu_Opening(object sender, object e)
+    {
+        RecentMenu.Items.Clear();
+        for (int i = 0; i < _recent.Items.Count; i++)
+        {
+            string path = _recent.Items[i];
+            string fileName = Path.GetFileName(path);
+            string? folder = Path.GetDirectoryName(path);
+            MenuFlyoutItem item = new()
+            {
+                Text = string.IsNullOrEmpty(folder) ? fileName : $"{fileName} — {folder}",
+                Tag = path,
+            };
+            AutomationProperties.SetAutomationId(item, $"RecentItem{i}");
+            ToolTipService.SetToolTip(item, path);
+            item.Click += RecentItem_Click;
+            RecentMenu.Items.Add(item);
+        }
+
+        if (_recent.Items.Count > 0)
+        {
+            RecentMenu.Items.Add(new MenuFlyoutSeparator());
+            MenuFlyoutItem clear = new() { Text = "Clear recent files" };
+            AutomationProperties.SetAutomationId(clear, "RecentClearItem");
+            clear.Click += ClearRecent_Click;
+            RecentMenu.Items.Add(clear);
+        }
+    }
+
+    private void RecentItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuFlyoutItem { Tag: string path })
+        {
+            OpenRecent(path);
+        }
+    }
+
+    private void ClearRecent_Click(object sender, RoutedEventArgs e)
+    {
+        _recent.Clear();
+        SaveRecent();
+        UpdateRecentButton();
+    }
+
+    private void OpenRecent(string path)
+    {
+        if (_isSplitting)
+        {
+            return;
+        }
+
+        if (!File.Exists(path))
+        {
+            RemoveRecent(path);
+            ShowMessage(InfoBarSeverity.Warning, "Could not open the recent cue sheet", $"The file no longer exists: {path}");
+            return;
+        }
+
+        OpenCueSheet(path);
+    }
+
+    private void OpenOutputButton_Click(object sender, RoutedEventArgs e)
+    {
+        string? directory = _lastOutputDirectory;
+        if (directory is null)
+        {
+            return;
+        }
+
+        if (!Directory.Exists(directory))
+        {
+            OpenOutputButton.Visibility = Visibility.Collapsed;
+            _lastOutputDirectory = null;
+            ShowMessage(InfoBarSeverity.Warning, "Output folder not found", $"The folder no longer exists: {directory}");
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            ShowMessage(InfoBarSeverity.Error, "Could not open the output folder", ex.Message);
+        }
     }
 
     private void SetDefaultOutputDirectory(string albumTitle)
@@ -221,13 +407,8 @@ public sealed partial class MainWindow : Window
 
         SplitOptions options = new(
             OutputDirectory: _outputDirectory,
-            Pregap: PregapCombo.SelectedIndex switch
-            {
-                1 => PregapHandling.PrependToNextTrack,
-                2 => PregapHandling.RemoveGaps,
-                _ => PregapHandling.AppendToPreviousTrack,
-            },
-            NameTemplate: null,
+            Pregap: SelectedPregap,
+            NameTemplate: SelectedNameTemplate,
             OverwriteExisting: OverwriteCheck.IsChecked == true);
 
         // Managed PCM handling comes first; ffmpeg handles everything else when it is installed.
@@ -243,6 +424,8 @@ public sealed partial class MainWindow : Window
         _splitCts = cts;
 
         ErrorBar.IsOpen = false;
+        OpenOutputButton.Visibility = Visibility.Collapsed;
+        _lastOutputDirectory = null;
         SetBusy(true);
         SplitProgressBar.Value = 0;
         SplitProgressBar.Visibility = Visibility.Visible;
@@ -262,6 +445,12 @@ public sealed partial class MainWindow : Window
 
             ApplyFinalStatuses(result);
             SplitProgressBar.Value = 100;
+
+            if (result.SucceededCount > 0)
+            {
+                _lastOutputDirectory = options.OutputDirectory;
+                OpenOutputButton.Visibility = Visibility.Visible;
+            }
 
             if (result.Succeeded)
             {
@@ -361,11 +550,14 @@ public sealed partial class MainWindow : Window
         _isSplitting = busy;
         OpenButton.IsEnabled = !busy;
         BrowseButton.IsEnabled = !busy;
+        NameTemplateBox.IsEnabled = !busy;
         SplitButton.IsEnabled = !busy;
         PregapCombo.IsEnabled = !busy;
         OverwriteCheck.IsEnabled = !busy;
+        OpenOutputButton.IsEnabled = !busy;
         CancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         CancelButton.IsEnabled = busy;
+        UpdateRecentButton();
     }
 
     private void ShowMessage(InfoBarSeverity severity, string title, string message)

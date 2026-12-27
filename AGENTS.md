@@ -6,7 +6,7 @@ Splitting must not change the source format: every output track keeps the same c
 
 ## Status
 
-Milestone 1 (scaffold + cue parsing + track list UI) and Milestone 2 (split engine + split UI) are done. The ffmpeg backend is verified end-to-end against a real install (ffmpeg/ffprobe 9.1 at `D:\apps\ffmpeg-9.1-full_build\bin`, listed in the user registry `PATH` — a process with a stale environment still finds it). All backends embed tags (title, artist, album, album artist, date, genre, track) resolved from the cue sheet with fallback to tags already in the source file.
+Milestone 1 (scaffold + cue parsing + track list UI) and Milestone 2 (split engine + split UI) are done. The ffmpeg backend is verified end-to-end against a real install (ffmpeg/ffprobe 9.1 at `D:\apps\ffmpeg-9.1-full_build\bin`, listed in the user registry `PATH` — a process with a stale environment still finds it). All backends embed tags (title, artist, album, album artist, date, genre, track) resolved from the cue sheet with fallback to tags already in the source file. UI polish is in: custom name template with live first-file preview, recent files menu, and an `Open folder` button after a run that wrote tracks.
 
 ## Layout
 
@@ -14,10 +14,11 @@ Milestone 1 (scaffold + cue parsing + track list UI) and Milestone 2 (split engi
   - Cue parsing: `CueParser`, `CueSheet`, `CueFile`, `CueTrack`, `CueTime`, `CueIndex`, `CueParseException`.
   - Planning and naming: `SplitPlanner` (ranges per pregap mode, collision-free file names), `TrackFileNameBuilder` (`{track}`, `{track:00}`, `{title}`, `{performer}`, `{album}`), `PregapHandling`, `PlannedTrack`, `SplitPlan`.
   - Orchestration: `SplitService` (pre-flight validation, backend selection, probing, metadata resolution, per-track results, progress), `SplitOptions`, `SplitProgress`, `SplitResult`, `SplitTrackResult`.
+  - UI support: `RecentFiles` (ordered, de-duplicated recent cue sheet paths persisted one per line; nonexistent files are pruned on load and on `Add`; max 8 by default; `Load` swallows unreadable stores; `Save` writes atomically via a `.tmp` file).
   - Audio backends (`CueSplit.Core.Audio`): `IAudioSplitter`, `AudioSourceInfo` (carries source file `Tags`), `TrackMetadata`, `AudioSplitException`, `AudioTags` (canonical tag names/normalization).
     - `PcmAudioSplitter` (+ `Pcm/`): managed, sample-exact WAV (`PCM`, `IEEE_FLOAT`, extensible PCM/float) and AIFF/AIFC (`NONE`, `sowt`). RF64 and compressed WAV/AIFF are rejected here so ffmpeg can handle them. Writes tags as a WAV `LIST INFO` chunk (`INAM`, `IART`, `IPRD`, `ICRD`, `IGNR`, `IPRT`) and an AIFF `ID3 ` chunk (ID3v2.4, UTF-8); reads tags from the same chunks plus AIFF `NAME`/`AUTH`/`ANNO` and WAV/AIFF ID3v2.2–2.4.
     - `FfmpegAudioSplitter`, `FfmpegLocator`, `FfmpegTools`, `Ffmpeg/IProcessRunner`, `Ffmpeg/SystemProcessRunner`: catch-all backend for compressed formats. `ProbeAsync` asks ffprobe for `format_tags`/`stream_tags` so source-file tags are available for fallback.
-- `src/CueSplit/` — WinUI 3 app (unpackaged, self-contained Windows App SDK, x64). `MainWindow` hosts the cue loading, options (output folder, pregap mode, overwrite), Split/Cancel, and track list UI; `TrackItem` is the observable track list row model.
+- `src/CueSplit/` — WinUI 3 app (unpackaged, self-contained Windows App SDK, x64). `MainWindow` hosts the cue loading, options (output folder, name template with live first-file preview, pregap mode, overwrite), Recent menu, Split/Cancel, `Open folder` (appears after a run that wrote at least one track; opens the output directory in File Explorer), and track list UI; `TrackItem` is the observable track list row model. A successful cue load adds the path to the recent list stored at `%LOCALAPPDATA%\CueSplit\recent.txt` (one path per line, most recent first); the Recent drop-down opens entries and offers `Clear recent files`.
 - `tests/CueSplit.Core.Tests/` — xUnit tests for Core. Test classes per component plus `SplitServiceTests` (fake + real PCM end-to-end) and `FfmpegIntegrationTests` (real ffmpeg; returns immediately when `FfmpegLocator.Locate()` is `null`).
 
 ## Commands
@@ -28,7 +29,7 @@ Milestone 1 (scaffold + cue parsing + track list UI) and Milestone 2 (split engi
 - Publish single-file exe (no .NET runtime install needed): `dotnet publish src/CueSplit/CueSplit.csproj -p:PublishProfile=SingleFile-win-x64` → `src/CueSplit/bin/publish/win-x64-singlefile/CueSplit.exe` (self-contained Release build, ~68 MB; profile is `src/CueSplit/Properties/PublishProfiles/SingleFile-win-x64.pubxml`)
 - Publish Native AOT build (precompiled native code, no JIT/runtime; requires the MSVC linker from Visual Studio Build Tools): `dotnet publish src/CueSplit/CueSplit.csproj -p:PublishProfile=NativeAot-win-x64` → `src/CueSplit/bin/publish/win-x64-nativeaot/CueSplit.exe` plus the Windows App SDK native DLLs/PRI it loads (distribute the whole folder, ~68 MB, 237 files; `CueSplit.exe` itself is ~7 MB and imports only OS DLLs; profile is `src/CueSplit/Properties/PublishProfiles/NativeAot-win-x64.pubxml`)
 - The app accepts a dropped `.cue` file anywhere on the window; a parse error is shown in an `InfoBar` with the 1-based line number.
-- UI smoke checks can be driven with PowerShell UI Automation (`System.Windows.Automation`: find controls by `AutomationId`, e.g. `SplitButton`, `BrowseButton`, `PregapCombo`, and invoke the button) after launching the exe with a generated WAV + cue in a temp folder.
+- UI smoke checks can be driven with PowerShell UI Automation (`System.Windows.Automation`: find controls by `AutomationId`, e.g. `SplitButton`, `BrowseButton`, `PregapCombo`, `NameTemplateBox`, `NamePreviewText`, `RecentButton`, `RecentItem0`, `RecentClearItem`, `OpenOutputButton`, and invoke the button; menu flyout items live in a separate top-level window owned by the same process) after launching the exe with a generated WAV + cue in a temp folder. UI smoke tests that touch recent files should back up and restore `%LOCALAPPDATA%\CueSplit\recent.txt`.
 
 ## Conventions
 
@@ -45,5 +46,5 @@ Milestone 1 (scaffold + cue parsing + track list UI) and Milestone 2 (split engi
 
 ## Possible next steps
 
-- UI polish: custom name template field, recent files, open output folder after split.
 - Pregap-mode selection coverage in UI smoke tests (planner modes are unit-tested).
+- Persist the custom name template between runs (the recent-files store already lives in `%LOCALAPPDATA%\CueSplit`).
