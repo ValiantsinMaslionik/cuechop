@@ -12,10 +12,8 @@
     <WindowsPackageType>None</WindowsPackageType>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <!-- Publishing is framework-dependent for .NET: the exe relies on the locally installed
-         .NET 10 runtime. The Windows App SDK is self-contained and rides inside the single
-         file, self-extracting next to the exe at launch (its single-file support requires it). -->
-    <SelfContained>false</SelfContained>
+    <!-- Publishing is fully self-contained (the publish profile bundles the .NET runtime and
+         the Windows App SDK into one compressed exe). Dev builds stay framework-dependent. -->
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <!-- Build versioning: CI passes -p:BuildNumber=YYMM.NN (and -p:Version=YY.MM.NN).
          Local builds fall back to the default version 1.0.0. -->

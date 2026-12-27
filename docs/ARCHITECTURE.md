@@ -321,14 +321,14 @@ Write track → (PCM) re-read payload & compare bytes against source range, or (
 ### 8.1 Projects
 
 - `CueSplit.Core` — `net10.0`, `Nullable`, `ImplicitUsings`, `InternalsVisibleTo CueSplit.Core.Tests`. No external packages.
-- `CueSplit` — `net10.0-windows10.0.19041.0`, `RuntimeIdentifier win-x64`, `UseWinUI`, `WindowsPackageType=None` (unpackaged), `SelfContained=false` + `WindowsAppSDKSelfContained=true` (framework-dependent .NET, bundled Windows App SDK), `EnableMsixTooling` (required for `resources.pri` embedding), `<ApplicationIcon>Assets\cuesplit.ico</ApplicationIcon>`, `DISABLE_XAML_GENERATED_MAIN` (custom entry point), and a `BuildNumber` property that defaults to `$(Version)`. References `Microsoft.WindowsAppSDK.WinUI` + `.DWrite` **instead of the metapackage** (the metapackage drags in unused AI/ML/Search/Widgets native payload).
+- `CueSplit` — `net10.0-windows10.0.19041.0`, `RuntimeIdentifier win-x64`, `UseWinUI`, `WindowsPackageType=None` (unpackaged), `WindowsAppSDKSelfContained=true` (dev builds stay framework-dependent for speed; the publish profile sets `SelfContained=true`), `EnableMsixTooling` (required for `resources.pri` embedding), `<ApplicationIcon>Assets\cuesplit.ico</ApplicationIcon>`, `DISABLE_XAML_GENERATED_MAIN` (custom entry point), and a `BuildNumber` property that defaults to `$(Version)`. References `Microsoft.WindowsAppSDK.WinUI` + `.DWrite` **instead of the metapackage** (the metapackage drags in unused AI/ML/Search/Widgets native payload).
 - `tests/CueSplit.Core.Tests` — xUnit, references Core only.
 
 ### 8.2 Publish profile
 
 | Profile | Command | Output |
 |---|---|---|
-| `Standard-win-x64.pubxml` | `dotnet publish src/CueSplit/CueSplit.csproj -p:PublishProfile=Standard-win-x64` | a **single framework-dependent `CueSplit.exe`** in `bin\publish\win-x64\` (~101 MB uncompressed — `EnableCompressionInSingleFile` only works fully self-contained). Settings: `PublishSingleFile`, `IncludeAllContentForSelfExtract` + `IncludeNativeLibrariesForSelfExtract` (required by the WASDK single-file targets; the bundled WASDK native DLLs and the `.ico` self-extract to `%TEMP%\.net\CueSplit` at launch), `WindowsAppSDKSelfContained=true`, `EnableMsixTooling=true`, symbols off, referenced-project PDBs excluded. A `ZipPublishOutput` target (`AfterTargets="Publish"`, `Compress-Archive`) writes `bin\publish\CueSplit-$(BuildNumber)-win-x64.zip` containing only the exe. |
+| `Standard-win-x64.pubxml` | `dotnet publish src/CueSplit/CueSplit.csproj -p:PublishProfile=Standard-win-x64` | a **single self-contained `CueSplit.exe`** in `bin\publish\win-x64\` (~71 MB, compressed — bundles the .NET runtime and the Windows App SDK; no install needed). Settings: `PublishSingleFile`, `SelfContained=true`, `EnableCompressionInSingleFile=true`, `IncludeAllContentForSelfExtract` + `IncludeNativeLibrariesForSelfExtract` (required by the WASDK single-file targets; the bundled WASDK native DLLs and the `.ico` self-extract to `%TEMP%\.net\CueSplit` at launch), `WindowsAppSDKSelfContained=true`, `EnableMsixTooling=true`, symbols off, referenced-project PDBs excluded. A `ZipPublishOutput` target (`AfterTargets="Publish"`, `Compress-Archive`) writes `bin\publish\CueSplit-$(BuildNumber)-win-x64.zip` containing only the exe. |
 
 ### 8.3 Versioning
 
@@ -336,7 +336,7 @@ Build number format **`YYMM.NN`**: last two digits of the year, two-digit month,
 
 ### 8.4 Supported platforms / runtime
 
-Windows 10 1809+ / 11, x64, with the **.NET 10 Desktop Runtime** installed (the exe is framework-dependent). The Windows App SDK is bundled inside the exe. ffmpeg is external and required only for non-PCM sources.
+Windows 10 1809+ / 11, x64. The published exe is fully self-contained — the .NET runtime and the Windows App SDK are bundled inside, so no runtime install is needed. ffmpeg is external and required only for non-PCM sources.
 
 ---
 
@@ -360,7 +360,6 @@ Windows 10 1809+ / 11, x64, with the **.NET 10 Desktop Runtime** installed (the 
 - **Recent list prunes missing files** on load/add — a temporarily unplugged drive drops its entries.
 - **Track numbers 1–99**, `INDEX` 0–99, times in whole CD frames (1/75 s).
 - **Verification adds work**: PCM verification re-reads the output; lossless ffmpeg verification runs two extra decode passes. Users can uncheck "Verify sample-exact cuts".
-- **The framework-dependent single-file exe is uncompressed** (~100 MB; `EnableCompressionInSingleFile` requires a fully self-contained publish). The zip shrinks it considerably for distribution.
 
 ---
 

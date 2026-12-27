@@ -57,10 +57,10 @@ jobs:
       - name: Test (Release)
         run: dotnet test CueSplit.slnx -c Release --no-build
 
-      # Framework-dependent single-file publish: one CueSplit.exe that relies on the
-      # installed .NET 10 runtime and Windows App Runtime. The profile zips it as
+      # Self-contained single-file publish: one compressed CueSplit.exe bundling the .NET
+      # runtime and the Windows App SDK (no runtime install needed). The profile zips it as
       # CueSplit-<BuildNumber>-win-x64.zip next to the publish folder.
-      - name: Publish standard exe (single file, framework-dependent)
+      - name: Publish standard exe (single file, self-contained)
         run: >
           dotnet publish src/CueSplit/CueSplit.csproj
           -p:PublishProfile=Standard-win-x64

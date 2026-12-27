@@ -18,18 +18,18 @@ Splitting never changes the source format: every output track keeps the same con
 ## Requirements
 
 - Windows 10 1809+ / 11, x64.
-- The published exe is framework-dependent for .NET: the **.NET 10 Desktop Runtime** must be installed. The Windows App SDK is bundled inside the exe (self-extracts on launch), so nothing else needs installing.
+- The published exe is **fully self-contained**: the .NET runtime and the Windows App SDK are bundled and compressed into the single `CueSplit.exe` — no runtime install needed.
 - `ffmpeg` is only required for compressed formats (FLAC, MP3, AAC, …). Install it and make sure `ffmpeg.exe` and `ffprobe.exe` are on `PATH` (or next to `CueSplit.exe`). WAV/AIFF PCM works without it.
 
 ## Download / run
 
-Publish the standard build (a single `CueSplit.exe`):
+Publish the standard build (a single self-contained `CueSplit.exe`):
 
 ```powershell
 dotnet publish src/CueSplit/CueSplit.csproj -p:PublishProfile=Standard-win-x64
 ```
 
-- `src/CueSplit/bin/publish/win-x64/CueSplit.exe` — the only published file.
+- `src/CueSplit/bin/publish/win-x64/CueSplit.exe` — the only published file (~71 MB, compressed; no install needed).
 - `src/CueSplit/bin/publish/CueSplit-<version>-win-x64.zip` — a zip containing just that exe (what CI uploads).
 
 Every CI build is versioned **`YYMM.NN`**: last two digits of the year, two-digit month, and the sequential build number within that month (01, 02, …). The version is stamped into the exe (`FileVersion YY.MM.NN.NN`, `ProductVersion YYMM.NN`) and into the zip/artifact name.
