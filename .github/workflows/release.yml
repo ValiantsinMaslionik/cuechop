@@ -1,4 +1,4 @@
-name: CI
+name: Release
 
 on:
   push:
@@ -25,8 +25,10 @@ jobs:
           dotnet-version: '10.0.x'
 
       # Build number YYMM.NN: last two digits of the year, two-digit month, and a
-      # sequential build counter for the current month (all workflow runs created
-      # this month, including this one, so the first build of a month is NN=01).
+      # sequential build counter for the current month. Only successful release
+      # builds consume numbers (PR-check runs are excluded), so a failed release
+      # build does not burn a number: NN = successful non-PR-check runs this
+      # month + 1.
       - name: Compute build number (YYMM.NN)
         id: version
         shell: pwsh
@@ -36,8 +38,8 @@ jobs:
           $yy = Get-Date -Format 'yy'
           $mm = Get-Date -Format 'MM'
           $month = (Get-Date).ToString('yyyy-MM')
-          $runs = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs?per_page=100&created=$month-01..$month-31" --jq '.workflow_runs | length'
-          $nn = '{0:d2}' -f [int]$runs
+          $successful = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs?per_page=100&created=$month-01..$month-31" --jq '[.workflow_runs[] | select(.name != "PR check") | select(.conclusion == "success")] | length'
+          $nn = '{0:d2}' -f ([int]$successful + 1)
           $build = "$yy$mm.$nn"
           $version = "$yy.$mm.$nn"
           "build=$build" >> $env:GITHUB_OUTPUT
