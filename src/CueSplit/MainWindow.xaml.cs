@@ -24,6 +24,8 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
 
         Title = "cuesplit";
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(AppTitleBar);
         SystemBackdrop = new MicaBackdrop();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1080, 820));
 
@@ -139,6 +141,7 @@ public sealed partial class MainWindow : Window
         LoadedState.Visibility = Visibility.Visible;
         StatusText.Text = $"Loaded {fileName} — {sheet.TrackCount} tracks from {sheet.Files.Count} source file(s)";
         Title = $"{albumTitle} — cuesplit";
+        AppTitleBar.Title = Title;
     }
 
     private void SetDefaultOutputDirectory(string albumTitle)
