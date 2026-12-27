@@ -77,9 +77,9 @@ CueSplit.slnx
 │       ├── FfmpegAudioSplitter.cs, FfmpegLocator.cs, FfmpegTools.cs
 │       └── Ffmpeg/     IProcessRunner, SystemProcessRunner
 ├── src/CueSplit/
-│   ├── App.xaml(.cs), MainWindow.xaml(.cs), TrackItem.cs
+│   ├── App.xaml(.cs), MainWindow.xaml(.cs), TrackItem.cs, Program.cs
 │   ├── Assets/cuesplit.ico, cuesplit-icon.png
-│   └── Properties/PublishProfiles/{SingleFile-win-x64,NativeAot-win-x64}.pubxml
+│   └── Properties/PublishProfiles/Standard-win-x64.pubxml
 ├── tests/CueSplit.Core.Tests/          # xUnit, per-component classes
 ├── tests/UiSmoke/run-ui-smoke.ps1      # UI Automation smoke suite
 ├── docs/ARCHITECTURE.md                # this document
@@ -273,11 +273,12 @@ Only the recent list is persisted today, at `%LOCALAPPDATA%\CueSplit\recent.txt`
 - A single `CancellationTokenSource` (`_splitCts`) cancels the run; the Cancel button disables itself and cancels.
 - `Open folder` uses `Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true })`.
 
-### 5.6 Native AOT constraints (must stay true)
+### 5.6 Packaging & entry-point constraints (must stay true)
 
-- The track list is populated via `TracksList.Items.Add(...)`, **not** `ItemsSource = ObservableCollection<T>`: CsWinRT's Native AOT support has no `IBindableVector` CCW for managed collections (`E_INVALIDARG`).
-- `MainWindow` must stay partial/XAML-generated: `x:Bind` in the `DataTemplate` and `INotifyPropertyChanged` status updates work under AOT.
-- No reflection-based serialization/deserialization anywhere (the app must keep running under `PublishAot=true`).
+- The track list is populated via `TracksList.Items.Add(...)`, not `ItemsSource = ObservableCollection<T>` (a plain implementation note; kept from the earlier Native AOT experiments).
+- `MainWindow` must stay partial/XAML-generated (`x:Bind` in the `DataTemplate` and `INotifyPropertyChanged` status updates rely on it).
+- The app defines `DISABLE_XAML_GENERATED_MAIN` and provides `Program.Main`, which must set `MICROSOFT_WINDOWSAPPRUNTIME_BASE_DIRECTORY = AppContext.BaseDirectory` **before** the Windows App SDK bootstrapper runs — the WASDK single-file targets require this for single-file publish.
+- No reflection-based serialization/deserialization anywhere (keeps the code Native AOT-friendly and trimmer-friendly).
 
 ### 5.7 Icon
 
@@ -320,19 +321,22 @@ Write track → (PCM) re-read payload & compare bytes against source range, or (
 ### 8.1 Projects
 
 - `CueSplit.Core` — `net10.0`, `Nullable`, `ImplicitUsings`, `InternalsVisibleTo CueSplit.Core.Tests`. No external packages.
-- `CueSplit` — `net10.0-windows10.0.19041.0`, `RuntimeIdentifier win-x64`, `UseWinUI`, `WindowsPackageType=None` (unpackaged), `WindowsAppSDKSelfContained`, `EnableMsixTooling` (required for `resources.pri` embedding), `<ApplicationIcon>Assets\cuesplit.ico</ApplicationIcon>`. References `Microsoft.WindowsAppSDK.WinUI` + `.DWrite` **instead of the metapackage** (the metapackage drags in ~58 MB of unused AI/ML/Search/Widgets native payload into both publish outputs).
+- `CueSplit` — `net10.0-windows10.0.19041.0`, `RuntimeIdentifier win-x64`, `UseWinUI`, `WindowsPackageType=None` (unpackaged), `SelfContained=false` + `WindowsAppSDKSelfContained=true` (framework-dependent .NET, bundled Windows App SDK), `EnableMsixTooling` (required for `resources.pri` embedding), `<ApplicationIcon>Assets\cuesplit.ico</ApplicationIcon>`, `DISABLE_XAML_GENERATED_MAIN` (custom entry point), and a `BuildNumber` property that defaults to `$(Version)`. References `Microsoft.WindowsAppSDK.WinUI` + `.DWrite` **instead of the metapackage** (the metapackage drags in unused AI/ML/Search/Widgets native payload).
 - `tests/CueSplit.Core.Tests` — xUnit, references Core only.
 
-### 8.2 Publish profiles
+### 8.2 Publish profile
 
 | Profile | Command | Output |
 |---|---|---|
-| `SingleFile-win-x64.pubxml` | `dotnet publish src/CueSplit/CueSplit.csproj -p:PublishProfile=SingleFile-win-x64` | one self-contained `CueSplit.exe` (~71 MB). `PublishSingleFile`, `IncludeNativeLibrariesForSelfExtract`, `IncludeAllContentForSelfExtract`, `EnableCompressionInSingleFile`; no PDBs in the folder; native DLLs self-extract to `%TEMP%\.net\CueSplit` at launch. |
-| `NativeAot-win-x64.pubxml` | `dotnet publish src/CueSplit/CueSplit.csproj -p:PublishProfile=NativeAot-win-x64` | a folder: native `CueSplit.exe` (~7.5 MB, imports only OS DLLs) + Windows App SDK DLLs/PRI (~68 MB total). Requires the MSVC linker. `CopyOutputSymbolsToPublishDirectory=false` keeps the ~30 MB native PDB out. A `ZipNativeAotOutput` target (`AfterTargets="Publish"`, `Compress-Archive`) additionally writes `bin\publish\CueSplit-win-x64-nativeaot.zip`. |
+| `Standard-win-x64.pubxml` | `dotnet publish src/CueSplit/CueSplit.csproj -p:PublishProfile=Standard-win-x64` | a **single framework-dependent `CueSplit.exe`** in `bin\publish\win-x64\` (~101 MB uncompressed — `EnableCompressionInSingleFile` only works fully self-contained). Settings: `PublishSingleFile`, `IncludeAllContentForSelfExtract` + `IncludeNativeLibrariesForSelfExtract` (required by the WASDK single-file targets; the bundled WASDK native DLLs and the `.ico` self-extract to `%TEMP%\.net\CueSplit` at launch), `WindowsAppSDKSelfContained=true`, `EnableMsixTooling=true`, symbols off, referenced-project PDBs excluded. A `ZipPublishOutput` target (`AfterTargets="Publish"`, `Compress-Archive`) writes `bin\publish\CueSplit-$(BuildNumber)-win-x64.zip` containing only the exe. |
 
-### 8.3 Supported platforms / runtime
+### 8.3 Versioning
 
-Windows 10 1809+ / 11, x64. Published binaries are self-contained (no .NET runtime install). ffmpeg is external and required only for non-PCM sources.
+Build number format **`YYMM.NN`**: last two digits of the year, two-digit month, sequential build counter within the month (starts at 01). CI computes `NN` as the number of workflow runs created in the current month (including the running one) and publishes with `-p:Version=YY.MM.NN -p:InformationalVersion=YYMM.NN -p:BuildNumber=YYMM.NN`; `IncludeSourceRevisionInInformationalVersion=false` keeps `ProductVersion` exactly `YYMM.NN` (no `+commit` suffix). The zip and the uploaded artifact are named `CueSplit-YYMM.NN-win-x64`. Local publishes default `BuildNumber=$(Version)` (1.0.0).
+
+### 8.4 Supported platforms / runtime
+
+Windows 10 1809+ / 11, x64, with the **.NET 10 Desktop Runtime** installed (the exe is framework-dependent). The Windows App SDK is bundled inside the exe. ffmpeg is external and required only for non-PCM sources.
 
 ---
 
@@ -342,7 +346,7 @@ Windows 10 1809+ / 11, x64. Published binaries are self-contained (no .NET runti
 - **Integration tests** (`FfmpegIntegrationTests`): real ffmpeg end-to-end through `SplitService` (FLAC sample-exact + verify, MP3 stream copy, mismatch detection). Every test returns immediately when `FfmpegLocator.Locate()` is `null`, so the suite stays green on machines without ffmpeg.
 - **UI smoke suite** (`tests/UiSmoke/run-ui-smoke.ps1`): PowerShell UI Automation driving the real app (`System.Windows.Automation`, elements located by `AutomationId`). Scenarios: single cue (default output folder = cue dir, template + preview, `Done ✓` statuses, Open folder, recents across restart, clear recents), all three pregap modes with exact duration checks (RIFF-chunk parsing — app-written WAVs have a `LIST INFO` chunk before `data`), multi-`FILE` sheets, batch splitting (banner, per-cue outputs, completion status), FLAC verified vs MP3 unverified. The script backs up/restores `%LOCALAPPDATA%\CueSplit\recent.txt` and deletes its temp work dir.
   - Gotcha: the `.ps1` must stay **UTF-8 with BOM** — Windows PowerShell 5.1 otherwise misreads the non-ASCII `✓`/`—` characters.
-- The smoke suite should be run against each publish target after packaging changes (Debug for fast iteration, then single-file and Native AOT).
+- The smoke suite should be run against each publish target after packaging changes (Debug for fast iteration, then the published single exe).
 
 ---
 
@@ -356,6 +360,7 @@ Windows 10 1809+ / 11, x64. Published binaries are self-contained (no .NET runti
 - **Recent list prunes missing files** on load/add — a temporarily unplugged drive drops its entries.
 - **Track numbers 1–99**, `INDEX` 0–99, times in whole CD frames (1/75 s).
 - **Verification adds work**: PCM verification re-reads the output; lossless ffmpeg verification runs two extra decode passes. Users can uncheck "Verify sample-exact cuts".
+- **The framework-dependent single-file exe is uncompressed** (~100 MB; `EnableCompressionInSingleFile` requires a fully self-contained publish). The zip shrinks it considerably for distribution.
 
 ---
 

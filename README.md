@@ -18,17 +18,21 @@ Splitting never changes the source format: every output track keeps the same con
 ## Requirements
 
 - Windows 10 1809+ / 11, x64.
-- The published binaries are self-contained: **no .NET runtime install needed**.
+- The published exe is framework-dependent for .NET: the **.NET 10 Desktop Runtime** must be installed. The Windows App SDK is bundled inside the exe (self-extracts on launch), so nothing else needs installing.
 - `ffmpeg` is only required for compressed formats (FLAC, MP3, AAC, …). Install it and make sure `ffmpeg.exe` and `ffprobe.exe` are on `PATH` (or next to `CueSplit.exe`). WAV/AIFF PCM works without it.
 
 ## Download / run
 
-| Build | Command | Output |
-|---|---|---|
-| Single-file exe | `dotnet publish src/CueSplit/CueSplit.csproj -p:PublishProfile=SingleFile-win-x64` | `src/CueSplit/bin/publish/win-x64-singlefile/CueSplit.exe` — one ~71 MB file, no install needed |
-| Native AOT (precompiled) | `dotnet publish src/CueSplit/CueSplit.csproj -p:PublishProfile=NativeAot-win-x64` | `src/CueSplit/bin/publish/win-x64-nativeaot/` — native ~7.5 MB `CueSplit.exe` plus Windows App SDK files; distribute the folder (or the generated `bin\publish\CueSplit-win-x64-nativeaot.zip`) |
+Publish the standard build (a single `CueSplit.exe`):
 
-Native AOT publishing requires the MSVC linker (Visual Studio Build Tools).
+```powershell
+dotnet publish src/CueSplit/CueSplit.csproj -p:PublishProfile=Standard-win-x64
+```
+
+- `src/CueSplit/bin/publish/win-x64/CueSplit.exe` — the only published file.
+- `src/CueSplit/bin/publish/CueSplit-<version>-win-x64.zip` — a zip containing just that exe (what CI uploads).
+
+Every CI build is versioned **`YYMM.NN`**: last two digits of the year, two-digit month, and the sequential build number within that month (01, 02, …). The version is stamped into the exe (`FileVersion YY.MM.NN.NN`, `ProductVersion YYMM.NN`) and into the zip/artifact name.
 
 Launch with a cue sheet to open it directly: `CueSplit.exe path\to\album.cue` (several paths start a batch).
 
@@ -44,7 +48,7 @@ Design and architecture are documented in [docs/ARCHITECTURE.md](docs/ARCHITECTU
 
 ## CI
 
-Every push to `main` runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml): Release build, the full test suite (with a real ffmpeg installed so the backend integration tests run), and both publish profiles. The resulting binaries (`CueSplit.exe` single-file, the Native AOT folder, and its zip) are uploaded as workflow artifacts on the run page.
+Every push to `main` runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml): it computes the build number `YYMM.NN`, builds (Release), runs the full test suite (with a real ffmpeg installed so the backend integration tests run), publishes the standard exe, and uploads **one artifact**: `CueSplit-YYMM.NN-win-x64` (the zip containing the single exe).
 
 Layout:
 

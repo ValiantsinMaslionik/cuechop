@@ -7,12 +7,13 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build-test-publish:
     name: Build, test, publish
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
 
     steps:
       - name: Check out
@@ -22,6 +23,26 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
+
+      # Build number YYMM.NN: last two digits of the year, two-digit month, and a
+      # sequential build counter for the current month (all workflow runs created
+      # this month, including this one, so the first build of a month is NN=01).
+      - name: Compute build number (YYMM.NN)
+        id: version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $yy = Get-Date -Format 'yy'
+          $mm = Get-Date -Format 'MM'
+          $month = (Get-Date).ToString('yyyy-MM')
+          $runs = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs?per_page=100&created=$month-01..$month-31" --jq '.workflow_runs | length'
+          $nn = '{0:d2}' -f [int]$runs
+          $build = "$yy$mm.$nn"
+          $version = "$yy.$mm.$nn"
+          "build=$build" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Build number: $build"
 
       # The ffmpeg backend integration tests run only when ffmpeg/ffprobe are
       # discoverable; FfmpegLocator also reads the machine PATH from the
@@ -36,28 +57,19 @@ jobs:
       - name: Test (Release)
         run: dotnet test CueSplit.slnx -c Release --no-build
 
-      # Native AOT needs the MSVC linker; windows-latest images ship Visual
-      # Studio with the C++ workload, so this works without extra setup.
-      - name: Publish single-file exe
-        run: dotnet publish src/CueSplit/CueSplit.csproj -p:PublishProfile=SingleFile-win-x64
+      # Framework-dependent single-file publish: one CueSplit.exe that relies on the
+      # installed .NET 10 runtime and Windows App Runtime. The profile zips it as
+      # CueSplit-<BuildNumber>-win-x64.zip next to the publish folder.
+      - name: Publish standard exe (single file, framework-dependent)
+        run: >
+          dotnet publish src/CueSplit/CueSplit.csproj
+          -p:PublishProfile=Standard-win-x64
+          -p:Version=${{ steps.version.outputs.version }}
+          -p:BuildNumber=${{ steps.version.outputs.build }}
+          -p:InformationalVersion=${{ steps.version.outputs.build }}
 
-      - name: Publish Native AOT build (profile also creates the zip)
-        run: dotnet publish src/CueSplit/CueSplit.csproj -p:PublishProfile=NativeAot-win-x64
-
-      - name: Upload single-file exe
+      - name: Upload zip (contains the single CueSplit.exe)
         uses: actions/upload-artifact@v7
         with:
-          name: cuesplit-win-x64-singlefile
-          path: src/CueSplit/bin/publish/win-x64-singlefile/CueSplit.exe
-
-      - name: Upload Native AOT folder
-        uses: actions/upload-artifact@v7
-        with:
-          name: cuesplit-win-x64-nativeaot
-          path: src/CueSplit/bin/publish/win-x64-nativeaot/
-
-      - name: Upload Native AOT zip
-        uses: actions/upload-artifact@v7
-        with:
-          name: cuesplit-win-x64-nativeaot-zip
-          path: src/CueSplit/bin/publish/CueSplit-win-x64-nativeaot.zip
+          name: CueSplit-${{ steps.version.outputs.build }}-win-x64
+          path: src/CueSplit/bin/publish/CueSplit-${{ steps.version.outputs.build }}-win-x64.zip

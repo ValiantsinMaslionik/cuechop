@@ -10,14 +10,24 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <UseWinUI>true</UseWinUI>
     <WindowsPackageType>None</WindowsPackageType>
-    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- Publishing is framework-dependent for .NET: the exe relies on the locally installed
+         .NET 10 runtime. The Windows App SDK is self-contained and rides inside the single
+         file, self-extracting next to the exe at launch (its single-file support requires it). -->
+    <SelfContained>false</SelfContained>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <!-- Build versioning: CI passes -p:BuildNumber=YYMM.NN (and -p:Version=YY.MM.NN).
+         Local builds fall back to the default version 1.0.0. -->
+    <BuildNumber Condition="'$(BuildNumber)' == ''">$(Version)</BuildNumber>
+    <!-- Program.cs provides its own Main so the Windows App Runtime base directory can be
+         configured before the bootstrapper runs (required by WindowsAppSDK single-file publish). -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
     <!-- Only the components WinUI needs; the Microsoft.WindowsAppSDK metapackage also pulls in
-         AI/ML/Search/Widgets native payload (~58 MB) this app never uses. -->
+         AI/ML/Search/Widgets native payload this app never uses. -->
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.2" />
     <PackageReference Include="Microsoft.WindowsAppSDK.DWrite" Version="2.7.2" />
   </ItemGroup>
