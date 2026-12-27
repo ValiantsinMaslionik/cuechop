@@ -36,12 +36,13 @@ public sealed class PcmAudioSplitter : IAudioSplitter
     }
 
     /// <inheritdoc />
-    public async Task SplitAsync(
+    public async Task<bool> SplitAsync(
         string sourcePath,
         string outputPath,
         TimeSpan start,
         TimeSpan? end,
         TrackMetadata metadata,
+        bool verifyIntegrity = true,
         IProgress<double>? progress = null,
         CancellationToken cancellationToken = default)
     {
@@ -158,11 +159,59 @@ public sealed class PcmAudioSplitter : IAudioSplitter
 
                 await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
+
+            if (!verifyIntegrity)
+            {
+                return false;
+            }
+
+            VerifyIntegrity(fullSourcePath, byteOffset, byteCount, fullOutputPath, cancellationToken);
+            return true;
         }
         catch
         {
             TryDelete(fullOutputPath);
             throw;
+        }
+    }
+
+    private static void VerifyIntegrity(
+        string sourcePath,
+        long sourceOffset,
+        long sourceLength,
+        string outputPath,
+        CancellationToken cancellationToken)
+    {
+        // The output header is freshly built, so only the payload bytes are compared.
+        PcmFormat outputFormat;
+        try
+        {
+            outputFormat = PcmHeaderReader.Read(outputPath);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new AudioSplitException($"Integrity check failed: {ex.Message}", ex);
+        }
+
+        try
+        {
+            PcmPayloadComparer.VerifyMatch(
+                sourcePath,
+                sourceOffset,
+                sourceLength,
+                outputPath,
+                outputFormat.DataOffset,
+                outputFormat.TotalSamples * outputFormat.BlockAlign,
+                "Integrity check failed: the written track does not match the source segment.",
+                cancellationToken);
+        }
+        catch (AudioSplitException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new AudioSplitException($"Integrity check failed: {ex.Message}", ex);
         }
     }
 

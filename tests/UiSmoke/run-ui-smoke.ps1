@@ -1,0 +1,634 @@
+﻿<#
+    End-to-end UI smoke suite for cuesplit, driven through Windows UI Automation.
+
+    Usage:
+        powershell -NoProfile -ExecutionPolicy Bypass -File tests\UiSmoke\run-ui-smoke.ps1 -Exe <path\to\CueSplit.exe>
+
+    Parameters:
+        -Exe       Full path to CueSplit.exe (Debug, single-file, or Native AOT build).
+        -WorkDir   Temporary scratch directory (defaults to a fresh folder under %TEMP%).
+        -FfmpegDir Directory with ffmpeg.exe/ffprobe.exe (used to generate MP3/FLAC fixtures and
+                   verify them; scenarios needing ffmpeg are skipped when it is not found).
+
+    Scenarios:
+        1. Single cue: default output folder is the cue's own directory, custom name template with
+           live preview, per-track "Done ✓" verification statuses, Open folder button, recent files
+           list across a restart, and Clear recent files.
+        2. Pregap modes: the same cue split in all three pregap modes, checking the exact output
+           durations (sample-accurate PCM).
+        3. Multi-FILE cue: one cue sheet referencing two source files, both split correctly.
+        4. Batch: several cue paths opened at once (command line) and split in one go.
+        5. ffmpeg formats (when available): FLAC re-encode verified sample-exact, MP3 stream copy
+           unverified.
+
+    The script backs up and restores %LOCALAPPDATA%\CueSplit\recent.txt around itself.
+#>
+param(
+    [Parameter(Mandatory = $true)][string]$Exe,
+    [string]$WorkDir = (Join-Path $env:TEMP ('cuesplit-ui-smoke-' + [Guid]::NewGuid().ToString('N'))),
+    [string]$FfmpegDir = 'd:\apps\ffmpeg-9.1-full_build\bin',
+    [string]$RecentStore = (Join-Path $env:LOCALAPPDATA 'CueSplit\recent.txt')
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$AE = [System.Windows.Automation.AutomationElement]
+
+$ffmpeg = Join-Path $FfmpegDir 'ffmpeg.exe'
+$ffprobe = Join-Path $FfmpegDir 'ffprobe.exe'
+$hasFfmpeg = (Test-Path $ffmpeg) -and (Test-Path $ffprobe)
+
+$script:Launched = New-Object System.Collections.Generic.List[int]
+
+function Wait-Until([scriptblock]$Condition, [int]$TimeoutSeconds = 30, [string]$Message = 'condition') {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $result = & $Condition
+        if ($result) { return $result }
+        Start-Sleep -Milliseconds 150
+    }
+    throw "Timed out waiting for $Message"
+}
+
+function Get-AppWindows([int]$procId) {
+    $cond = New-Object System.Windows.Automation.PropertyCondition($AE::ProcessIdProperty, $procId)
+    $wins = $AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)
+    $list = @()
+    for ($i = 0; $i -lt $wins.Count; $i++) { $list += $wins.Item($i) }
+    return $list
+}
+
+function Find-ById([int]$procId, [string]$id, [int]$timeout = 30) {
+    $cond = New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, $id)
+    $deadline = (Get-Date).AddSeconds($timeout)
+    while ((Get-Date) -lt $deadline) {
+        foreach ($w in Get-AppWindows $procId) {
+            $el = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+            if ($el) { return $el }
+        }
+        Start-Sleep -Milliseconds 150
+    }
+    throw "Element '$id' not found for process $procId"
+}
+
+function Find-ByIdOrNull([int]$procId, [string]$id) {
+    $cond = New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, $id)
+    foreach ($w in Get-AppWindows $procId) {
+        $el = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+        if ($el) { return $el }
+    }
+    return $null
+}
+
+function Get-Texts([int]$procId) {
+    $cond = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+    $all = @()
+    foreach ($w in Get-AppWindows $procId) {
+        $found = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+        for ($i = 0; $i -lt $found.Count; $i++) { $all += $found.Item($i).Current.Name }
+    }
+    return $all
+}
+
+function Invoke-Element($el) {
+    $pattern = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Invoke()
+        return
+    }
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Expand()
+        return
+    }
+    throw "Element '$($el.Current.AutomationId)' has no Invoke or ExpandCollapse pattern"
+}
+
+function Set-ElementText($el, [string]$text) {
+    $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $vp.SetValue($text)
+}
+
+function Get-ElementValue($el) {
+    $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    return $vp.Current.Value
+}
+
+function Select-ComboItem($combo, [string]$name) {
+    $procId = $combo.Current.ProcessId
+    $expand = $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    $expand.Expand()
+    Start-Sleep -Milliseconds 400
+    $cond = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
+    foreach ($w in Get-AppWindows $procId) {
+        $items = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+        for ($i = 0; $i -lt $items.Count; $i++) {
+            if ($items.Item($i).Current.Name -eq $name) {
+                $items.Item($i).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+                Start-Sleep -Milliseconds 300
+                return
+            }
+        }
+    }
+    throw "ComboBox item '$name' not found"
+}
+
+function Start-App([string[]]$Arguments) {
+    if ($Arguments -and $Arguments.Count -gt 0) {
+        $p = Start-Process -FilePath $Exe -ArgumentList $Arguments -PassThru
+    }
+    else {
+        $p = Start-Process -FilePath $Exe -PassThru
+    }
+    $script:Launched.Add($p.Id)
+    return $p
+}
+
+function Stop-App($proc) {
+    if ($proc -and -not $proc.HasExited) {
+        try { $proc.Kill() } catch { }
+        $null = $proc.WaitForExit(5000)
+    }
+}
+
+function Wait-SplitDone([int]$procId, [int]$expectedFiles, [string]$dir, [string]$filter, [int]$timeout = 90) {
+    $null = Wait-Until {
+        (Test-Path $dir) -and @(Get-ChildItem $dir -Filter $filter -ErrorAction SilentlyContinue).Count -ge $expectedFiles
+    } $timeout "split to produce $expectedFiles $filter files in $dir"
+    Start-Sleep -Milliseconds 500
+}
+
+function Wait-Statuses([int]$procId, [string]$status, [int]$count, [int]$timeout = 30) {
+    $null = Wait-Until {
+        $texts = Get-Texts $procId
+        @($texts | Where-Object { $_ -eq $status }).Count -ge $count
+    } $timeout "$count '$status' statuses"
+}
+
+# ---------- fixture helpers ----------
+
+function New-ToneWav([string]$Path, [hashtable[]]$Segments, [int]$SampleRate = 44100, [int]$Channels = 2) {
+    $bits = 16
+    $blockAlign = $Channels * ($bits / 8)
+    $totalFrames = 0
+    foreach ($s in $Segments) { $totalFrames += [int][Math]::Round($s.Duration * $SampleRate) }
+
+    $dataSize = [int]($totalFrames * $blockAlign)
+    $fs = [System.IO.File]::Create($Path)
+    $bw = New-Object System.IO.BinaryWriter($fs)
+
+    $bw.Write([Text.Encoding]::ASCII.GetBytes('RIFF'))
+    $bw.Write([UInt32](36 + $dataSize))
+    $bw.Write([Text.Encoding]::ASCII.GetBytes('WAVE'))
+    $bw.Write([Text.Encoding]::ASCII.GetBytes('fmt '))
+    $bw.Write([UInt32]16)
+    $bw.Write([UInt16]1)               # PCM
+    $bw.Write([UInt16]$Channels)
+    $bw.Write([UInt32]$SampleRate)
+    $bw.Write([UInt32]($SampleRate * $blockAlign))
+    $bw.Write([UInt16]$blockAlign)
+    $bw.Write([UInt16]$bits)
+    $bw.Write([Text.Encoding]::ASCII.GetBytes('data'))
+    $bw.Write([UInt32]$dataSize)
+
+    foreach ($s in $Segments) {
+        $frames = [int][Math]::Round($s.Duration * $SampleRate)
+        $freq = [double]$s.Frequency
+        $amp = [double]$s.Amplitude
+        for ($f = 0; $f -lt $frames; $f++) {
+            $value = [int16]([Math]::Sin(2.0 * [Math]::PI * $freq * $f / $SampleRate) * $amp * 32767.0)
+            for ($c = 0; $c -lt $Channels; $c++) { $bw.Write($value) }
+        }
+    }
+
+    $bw.Dispose()
+    $fs.Dispose()
+}
+
+function Get-WavDuration([string]$Path) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $sampleRate = [BitConverter]::ToUInt32($bytes, 24)
+    $channels = [BitConverter]::ToUInt16($bytes, 22)
+    $bits = [BitConverter]::ToUInt16($bytes, 34)
+    $blockAlign = $channels * $bits / 8
+    $offset = 12
+    $dataSize = 0
+    while ($offset + 8 -le $bytes.Length) {
+        $chunkId = [Text.Encoding]::ASCII.GetString($bytes, $offset, 4)
+        $size = [BitConverter]::ToUInt32($bytes, $offset + 4)
+        if ($chunkId -eq 'data') { $dataSize = $size; break }
+        $offset += 8 + $size + ($size % 2)
+    }
+    if ($dataSize -eq 0) { throw "No data chunk found in $Path" }
+    return $dataSize / $blockAlign / $sampleRate
+}
+
+function Assert-Duration([string]$Path, [double]$Expected, [double]$Tolerance = 0.02) {
+    $actual = Get-WavDuration $Path
+    if ([Math]::Abs($actual - $Expected) -gt $Tolerance) {
+        throw "Duration mismatch for ${Path}: expected ~${Expected}s, got ${actual}s"
+    }
+    return $actual
+}
+
+function Invoke-Ffmpeg([string[]]$Arguments) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $ffmpeg
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.Arguments = $Arguments -join ' '
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $err = $p.StandardError.ReadToEnd()
+    $p.WaitForExit()
+    if ($p.ExitCode -ne 0) { throw "ffmpeg failed: $err" }
+}
+
+# ---------- scenario 1: single cue ----------
+
+function Scenario-SingleCue([string]$root) {
+    New-Item -ItemType Directory $root | Out-Null
+    New-ToneWav (Join-Path $root 'album.wav') @(
+        @{ Duration = 1.0; Frequency = 440; Amplitude = 0.5 },
+        @{ Duration = 1.0; Frequency = 880; Amplitude = 0.5 })
+    $cue = Join-Path $root 'album.cue'
+    @'
+PERFORMER "Tone Artist"
+TITLE "Polish Album"
+FILE "album.wav" WAVE
+  TRACK 01 AUDIO
+    TITLE "Low Tone"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "High Tone"
+    INDEX 01 00:01:00
+'@ | Set-Content -Encoding utf8 $cue
+
+    Write-Output "--- Scenario 1: single cue ---"
+    $proc = Start-App @("`"$cue`"")
+    try {
+        $split = Find-ById $proc.Id 'SplitButton' 60
+        $null = Wait-Until { $split.Current.IsEnabled } 30 'Split enabled'
+
+        # Default output folder is the cue's own directory.
+        $outBox = Find-ById $proc.Id 'OutputFolderBox' 10
+        if ((Get-ElementValue $outBox).TrimEnd('\') -ne $root.TrimEnd('\')) {
+            throw "Default output folder was '$(Get-ElementValue $outBox)', expected '$root'"
+        }
+        Write-Output "PASS default output folder = cue directory"
+
+        # Verify checkbox present and checked by default.
+        $verify = Find-ById $proc.Id 'VerifyCheck' 10
+        $toggle = $verify.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        if ($toggle.Current.ToggleState -ne 'On') { throw "VerifyCheck should be checked by default" }
+        Write-Output "PASS VerifyCheck checked by default"
+
+        $preview = Find-ById $proc.Id 'NamePreviewText' 10
+        if ($preview.Current.Name -ne 'First file: 01 - Low Tone.wav') {
+            throw "Default preview was '$($preview.Current.Name)'"
+        }
+        Write-Output "PASS default preview: $($preview.Current.Name)"
+
+        $tpl = Find-ById $proc.Id 'NameTemplateBox' 10
+        Set-ElementText $tpl '{track} - {title}'
+        $null = Wait-Until { (Find-ById $proc.Id 'NamePreviewText' 5).Current.Name -eq 'First file: 1 - Low Tone.wav' } 10 'custom preview'
+        Write-Output "PASS custom preview updates"
+
+        Invoke-Element $split
+        Wait-SplitDone $proc.Id 2 $root '* - *.wav'
+        $names = @(Get-ChildItem $root -Filter '*.wav' | Where-Object { $_.Name -ne 'album.wav' } | Sort-Object Name | ForEach-Object Name)
+        if (($names -join '|') -ne '1 - Low Tone.wav|2 - High Tone.wav') {
+            throw "Unexpected outputs: $($names -join '|')"
+        }
+        Write-Output "PASS custom template wrote: $($names -join ', ')"
+
+        # PCM tracks are verified sample-exact and shown as "Done ✓".
+        $null = Wait-Until {
+            $texts = Get-Texts $proc.Id
+            @($texts | Where-Object { $_ -eq 'Done ✓' }).Count -eq 2
+        } 15 'two verified Done statuses'
+        Write-Output "PASS per-track statuses show Done ✓ (verified sample-exact)"
+
+        $openOut = Find-ById $proc.Id 'OpenOutputButton' 15
+        $null = Wait-Until { $openOut.Current.IsEnabled } 15 'OpenOutputButton enabled'
+        Invoke-Element $openOut
+        $shell = New-Object -ComObject Shell.Application
+        $explorerWin = Wait-Until {
+            $shell.Windows() | Where-Object {
+                try { $_.Document.Folder.Self.Path -eq $root } catch { $false }
+            } | Select-Object -First 1
+        } 15 'Explorer window for output folder'
+        Write-Output "PASS Open folder launched Explorer at: $($explorerWin.Document.Folder.Self.Path)"
+        $explorerWin.Quit()
+    }
+    finally {
+        Stop-App $proc
+    }
+
+    # Recent files across a restart + clear.
+    $proc2 = Start-App @()
+    try {
+        $null = Find-ById $proc2.Id 'OpenButton' 60
+        $recent = Find-ById $proc2.Id 'RecentButton' 10
+        $null = Wait-Until { $recent.Current.IsEnabled } 10 'Recent enabled after restart'
+        Invoke-Element $recent
+        $item = Find-ById $proc2.Id 'RecentItem0' 10
+        if ($item.Current.Name -notlike '*album.cue*') { throw "Recent item unexpected: $($item.Current.Name)" }
+        Invoke-Element $item
+        $split2 = Find-ById $proc2.Id 'SplitButton' 30
+        $null = Wait-Until { $split2.Current.IsEnabled } 30 'cue opened from recent'
+        $album = Find-ById $proc2.Id 'AlbumTitleText' 10
+        if ($album.Current.Name -ne 'Polish Album') { throw "Album title after recent open: $($album.Current.Name)" }
+        Write-Output "PASS opened cue from recent: $($album.Current.Name)"
+
+        $recent = Find-ById $proc2.Id 'RecentButton' 10
+        Invoke-Element $recent
+        $clear = Find-ById $proc2.Id 'RecentClearItem' 10
+        Invoke-Element $clear
+        $null = Wait-Until { -not $recent.Current.IsEnabled } 10 'Recent disabled after clear'
+        Write-Output "PASS clear recent files disables Recent"
+    }
+    finally {
+        Stop-App $proc2
+    }
+}
+
+# ---------- scenario 2: pregap modes ----------
+
+function Scenario-PregapModes([string]$root) {
+    New-Item -ItemType Directory $root | Out-Null
+    New-ToneWav (Join-Path $root 'pregap.wav') @(
+        @{ Duration = 1.0; Frequency = 440; Amplitude = 0.5 },
+        @{ Duration = 0.4; Frequency = 880; Amplitude = 0.5 },
+        @{ Duration = 1.0; Frequency = 660; Amplitude = 0.5 })
+    $cue = Join-Path $root 'pregap.cue'
+    @'
+TITLE "Pregap Album"
+FILE "pregap.wav" WAVE
+  TRACK 01 AUDIO
+    TITLE "First"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "Second"
+    INDEX 00 00:01:00
+    INDEX 01 00:01:30
+'@ | Set-Content -Encoding utf8 $cue
+
+    Write-Output "--- Scenario 2: pregap modes ---"
+    $cases = @(
+        @{ Name = 'Keep with previous track (gapless)'; D1 = 1.4; D2 = 1.0 },
+        @{ Name = 'Include at start of next track'; D1 = 1.0; D2 = 1.4 },
+        @{ Name = 'Remove pregap audio'; D1 = 1.0; D2 = 1.0 })
+
+    foreach ($case in $cases) {
+        $proc = Start-App @("`"$cue`"")
+        try {
+            $split = Find-ById $proc.Id 'SplitButton' 60
+            $null = Wait-Until { $split.Current.IsEnabled } 30 'Split enabled'
+            $combo = Find-ById $proc.Id 'PregapCombo' 10
+            Select-ComboItem $combo $case.Name
+            Invoke-Element $split
+            Wait-SplitDone $proc.Id 2 $root '0*.wav'
+            Wait-Statuses $proc.Id 'Done ✓' 2
+            $d1 = Assert-Duration (Join-Path $root '01 - First.wav') $case.D1
+            $d2 = Assert-Duration (Join-Path $root '02 - Second.wav') $case.D2
+            Write-Output "PASS pregap '$($case.Name)': track durations ${d1}s / ${d2}s"
+        }
+        finally {
+            Stop-App $proc
+        }
+        Get-ChildItem $root -Filter '0*.wav' | Remove-Item -Force
+    }
+}
+
+# ---------- scenario 3: multi-FILE cue ----------
+
+function Scenario-MultiFile([string]$root) {
+    New-Item -ItemType Directory $root | Out-Null
+    New-ToneWav (Join-Path $root 'disc1.wav') @(
+        @{ Duration = 1.0; Frequency = 440; Amplitude = 0.5 },
+        @{ Duration = 1.0; Frequency = 554; Amplitude = 0.5 })
+    New-ToneWav (Join-Path $root 'disc2.wav') @(
+        @{ Duration = 1.0; Frequency = 660; Amplitude = 0.5 },
+        @{ Duration = 1.0; Frequency = 880; Amplitude = 0.5 })
+    $cue = Join-Path $root 'two-disc.cue'
+    @'
+TITLE "Two Discs"
+FILE "disc1.wav" WAVE
+  TRACK 01 AUDIO
+    TITLE "Disc One First"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "Disc One Second"
+    INDEX 01 00:01:00
+FILE "disc2.wav" WAVE
+  TRACK 03 AUDIO
+    TITLE "Disc Two First"
+    INDEX 01 00:00:00
+  TRACK 04 AUDIO
+    TITLE "Disc Two Second"
+    INDEX 01 00:01:00
+'@ | Set-Content -Encoding utf8 $cue
+
+    Write-Output "--- Scenario 3: multi-FILE cue ---"
+    $proc = Start-App @("`"$cue`"")
+    try {
+        $split = Find-ById $proc.Id 'SplitButton' 60
+        $null = Wait-Until { $split.Current.IsEnabled } 30 'Split enabled'
+        Invoke-Element $split
+        Wait-SplitDone $proc.Id 4 $root '0*.wav'
+        Wait-Statuses $proc.Id 'Done ✓' 4
+        foreach ($file in @(Get-ChildItem $root -Filter '0*.wav')) {
+            $null = Assert-Duration $file.FullName 1.0
+        }
+        $names = @(Get-ChildItem $root -Filter '0*.wav' | Sort-Object Name | ForEach-Object Name)
+        Write-Output "PASS multi-FILE wrote: $($names -join ', ')"
+    }
+    finally {
+        Stop-App $proc
+    }
+}
+
+# ---------- scenario 4: batch ----------
+
+function Scenario-Batch([string]$root) {
+    New-Item -ItemType Directory (Join-Path $root 'one') | Out-Null
+    New-Item -ItemType Directory (Join-Path $root 'two') | Out-Null
+    foreach ($d in @('one', 'two')) {
+        New-ToneWav (Join-Path (Join-Path $root $d) "$d.wav") @(
+            @{ Duration = 1.0; Frequency = 440; Amplitude = 0.5 },
+            @{ Duration = 1.0; Frequency = 660; Amplitude = 0.5 })
+        $cue = Join-Path (Join-Path $root $d) "$d.cue"
+        @"
+TITLE "Batch $d"
+FILE "$d.wav" WAVE
+  TRACK 01 AUDIO
+    TITLE "$d First"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "$d Second"
+    INDEX 01 00:01:00
+"@ | Set-Content -Encoding utf8 $cue
+    }
+
+    Write-Output "--- Scenario 4: batch split ---"
+    $cueOne = Join-Path (Join-Path $root 'one') 'one.cue'
+    $cueTwo = Join-Path (Join-Path $root 'two') 'two.cue'
+    $proc = Start-App @("`"$cueOne`"", "`"$cueTwo`"")
+    try {
+        $split = Find-ById $proc.Id 'SplitButton' 60
+        $null = Wait-Until { $split.Current.IsEnabled } 30 'Split enabled'
+        $null = Wait-Until { Get-Texts $proc.Id | Where-Object { $_ -like '*more cue sheet*' } } 10 'batch banner mentions the queue'
+        Write-Output "PASS batch banner shown"
+
+        Invoke-Element $split
+        $dirOne = Join-Path $root 'one'
+        $dirTwo = Join-Path $root 'two'
+        $null = Wait-Until {
+            (Test-Path $dirOne) -and @(Get-ChildItem $dirOne -Filter '0*.wav' -ErrorAction SilentlyContinue).Count -ge 2 -and
+            (Test-Path $dirTwo) -and @(Get-ChildItem $dirTwo -Filter '0*.wav' -ErrorAction SilentlyContinue).Count -ge 2
+        } 90 'batch outputs in both cue directories'
+        Start-Sleep -Milliseconds 800
+        Write-Output "PASS batch wrote both albums next to their cues"
+        $texts = Get-Texts $proc.Id
+        if (-not ($texts | Where-Object { $_ -like 'Batch split finished*' })) {
+            throw "Status text did not report batch completion: $($texts -join ' | ')"
+        }
+        Write-Output "PASS batch completion status shown"
+        $null = Wait-Until { -not (Get-Texts $proc.Id | Where-Object { $_ -like '*more cue sheet*' }) } 10 'batch banner hidden after the queue drained'
+        Write-Output "PASS batch banner hidden after the queue drained"
+    }
+    finally {
+        Stop-App $proc
+    }
+}
+
+# ---------- scenario 5: ffmpeg formats ----------
+
+function Scenario-FfmpegFormats([string]$root) {
+    if (-not $hasFfmpeg) {
+        Write-Output "--- Scenario 5 skipped: ffmpeg not found in $FfmpegDir ---"
+        return
+    }
+
+    New-Item -ItemType Directory $root | Out-Null
+
+    # FLAC: re-encoded losslessly, so cuts must verify sample-exact (Done ✓).
+    $flacRoot = Join-Path $root 'flac'
+    New-Item -ItemType Directory $flacRoot | Out-Null
+    Invoke-Ffmpeg @('-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
+        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
+        '-f', 'lavfi', '-i', 'sine=frequency=880:duration=1',
+        '-filter_complex', '[0:a][1:a]concat=n=2:v=0:a=1',
+        '-ar', '44100', '-ac', '2', '-c:a', 'flac',
+        (Join-Path $flacRoot 'album.flac'))
+    $flacCue = Join-Path $flacRoot 'album.cue'
+    @'
+TITLE "Flac Album"
+FILE "album.flac" WAVE
+  TRACK 01 AUDIO
+    TITLE "Low Tone"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "High Tone"
+    INDEX 01 00:01:00
+'@ | Set-Content -Encoding utf8 $flacCue
+
+    # MP3: stream-copied, frame-boundary cuts, so tracks are NOT verified.
+    $mp3Root = Join-Path $root 'mp3'
+    New-Item -ItemType Directory $mp3Root | Out-Null
+    Invoke-Ffmpeg @('-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
+        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2',
+        '-ar', '44100', '-ac', '2', '-b:a', '192k',
+        (Join-Path $mp3Root 'album.mp3'))
+    $mp3Cue = Join-Path $mp3Root 'album.cue'
+    @'
+TITLE "Mp3 Album"
+FILE "album.mp3" MP3
+  TRACK 01 AUDIO
+    TITLE "First"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "Second"
+    INDEX 01 00:01:00
+'@ | Set-Content -Encoding utf8 $mp3Cue
+
+    Write-Output "--- Scenario 5: ffmpeg formats ---"
+    $proc = Start-App @("`"$flacCue`"")
+    try {
+        $split = Find-ById $proc.Id 'SplitButton' 60
+        $null = Wait-Until { $split.Current.IsEnabled } 30 'Split enabled'
+        Invoke-Element $split
+        Wait-SplitDone $proc.Id 2 $flacRoot '*.flac'
+        $flacs = @(Get-ChildItem $flacRoot -Filter '*.flac' | Where-Object { $_.Name -ne 'album.flac' })
+        if ($flacs.Count -ne 2) { throw "Expected 2 FLAC outputs, got $($flacs.Count)" }
+        Wait-Statuses $proc.Id 'Done ✓' 2
+        Write-Output "PASS FLAC tracks verified sample-exact (Done ✓)"
+    }
+    finally {
+        Stop-App $proc
+    }
+
+    $proc = Start-App @("`"$mp3Cue`"")
+    try {
+        $split = Find-ById $proc.Id 'SplitButton' 60
+        $null = Wait-Until { $split.Current.IsEnabled } 30 'Split enabled'
+        Invoke-Element $split
+        Wait-SplitDone $proc.Id 2 $mp3Root '*.mp3'
+        $mp3s = @(Get-ChildItem $mp3Root -Filter '*.mp3' | Where-Object { $_.Name -ne 'album.mp3' })
+        if ($mp3s.Count -ne 2) { throw "Expected 2 MP3 outputs, got $($mp3s.Count)" }
+        $null = Wait-Until {
+            $texts = Get-Texts $proc.Id
+            @($texts | Where-Object { $_ -eq 'Done' }).Count -ge 2
+        } 15 'unverified MP3 statuses'
+        $texts = Get-Texts $proc.Id
+        if (@($texts | Where-Object { $_ -eq 'Done ✓' }).Count -ne 0) { throw "MP3 stream copies must not claim verification" }
+        Write-Output "PASS MP3 stream copies show Done without verification mark"
+    }
+    finally {
+        Stop-App $proc
+    }
+}
+
+# ---------- main ----------
+
+$backup = $null
+$hadStore = Test-Path $RecentStore
+if ($hadStore) { $backup = [IO.File]::ReadAllBytes($RecentStore) }
+Remove-Item $RecentStore -Force -ErrorAction SilentlyContinue
+
+try {
+    if (-not (Test-Path $Exe)) { throw "CueSplit.exe not found: $Exe" }
+    New-Item -ItemType Directory $WorkDir | Out-Null
+    Write-Output "Work dir: $WorkDir"
+
+    Scenario-SingleCue (Join-Path $WorkDir 'single')
+    Scenario-PregapModes (Join-Path $WorkDir 'pregap')
+    Scenario-MultiFile (Join-Path $WorkDir 'multifile')
+    Scenario-Batch (Join-Path $WorkDir 'batch')
+    Scenario-FfmpegFormats (Join-Path $WorkDir 'ffmpeg')
+
+    Write-Output "ALL UI SMOKE CHECKS PASSED"
+}
+finally {
+    foreach ($procId in $script:Launched) {
+        $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
+        if ($p) { try { $p.Kill() } catch { } }
+    }
+    try {
+        $shell = New-Object -ComObject Shell.Application
+        $shell.Windows() | Where-Object {
+            try { $_.Document.Folder.Self.Path -like "$WorkDir*" } catch { $false }
+        } | ForEach-Object { try { $_.Quit() } catch { } }
+    } catch { }
+    if ($null -ne $backup) {
+        New-Item -ItemType Directory -Force (Split-Path $RecentStore) | Out-Null
+        [IO.File]::WriteAllBytes($RecentStore, $backup)
+    } else {
+        Remove-Item $RecentStore -Force -ErrorAction SilentlyContinue
+        if (-not $hadStore) {
+            $dir = Split-Path $RecentStore
+            if ((Test-Path $dir) -and -not (Get-ChildItem $dir -Force)) { Remove-Item $dir -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    Remove-Item -Recurse -Force $WorkDir -ErrorAction SilentlyContinue
+}

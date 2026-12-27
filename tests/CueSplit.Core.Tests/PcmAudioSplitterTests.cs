@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Numerics;
 using System.Text;
 using CueSplit.Core.Audio;
+using CueSplit.Core.Audio.Pcm;
 
 namespace CueSplit.Core.Tests;
 
@@ -624,7 +625,7 @@ public class PcmAudioSplitterTests : IDisposable
             FramesToTime(50, sampleRate),
             FramesToTime(50, sampleRate),
             Metadata,
-            wavProgress);
+            progress: wavProgress);
 
         byte[] wavBytes = File.ReadAllBytes(wavOutput);
         List<(string Id, int Offset, int Size)> wavChunks = ReadWavChunks(wavBytes);
@@ -647,7 +648,7 @@ public class PcmAudioSplitterTests : IDisposable
             FramesToTime(50, sampleRate),
             FramesToTime(50, sampleRate),
             Metadata,
-            aiffProgress);
+            progress: aiffProgress);
 
         List<(string Id, int Offset, int Size)> aiffChunks = ReadIffChunks(File.ReadAllBytes(aiffOutput), out string formType);
         Assert.Equal("AIFF", formType);
@@ -715,7 +716,7 @@ public class PcmAudioSplitterTests : IDisposable
         string output = TempPath("progress-out.wav");
 
         RecordingProgress progress = new();
-        await _splitter.SplitAsync(source, output, TimeSpan.Zero, null, Metadata, progress);
+        await _splitter.SplitAsync(source, output, TimeSpan.Zero, null, Metadata, progress: progress);
 
         Assert.True(progress.Values.Count > 3, $"Expected multiple progress reports, got {progress.Values.Count}.");
         Assert.Equal(0d, progress.Values[0]);
@@ -731,6 +732,61 @@ public class PcmAudioSplitterTests : IDisposable
 
         Assert.Equal(1, progress.Values.Count(v => v == 1d));
         Assert.Equal(pcm, ReadWavData(output));
+    }
+
+    [Fact]
+    public async Task Split_VerifyIntegrity_ReturnsTrue_WhenOutputMatchesSourceRange()
+    {
+        const int sampleRate = 8000;
+        byte[] pcm = MakePattern(100 * 2, seed: 91);
+        string source = TempPath("verify.wav");
+        File.WriteAllBytes(source, BuildWav(pcm, channels: 1, sampleRate, bitsPerSample: 16));
+        string output = TempPath("verify-out.wav");
+
+        bool verified = await _splitter.SplitAsync(source, output, FramesToTime(20, sampleRate), FramesToTime(60, sampleRate), Metadata);
+
+        Assert.True(verified);
+        Assert.Equal(pcm.AsSpan(20 * 2, 40 * 2).ToArray(), ReadWavData(output));
+    }
+
+    [Fact]
+    public async Task Split_VerifyIntegrityFalse_ReturnsFalse_AndStillWritesSampleExactOutput()
+    {
+        const int sampleRate = 8000;
+        byte[] pcm = MakePattern(100 * 2, seed: 92);
+        string source = TempPath("noverify.wav");
+        File.WriteAllBytes(source, BuildWav(pcm, channels: 1, sampleRate, bitsPerSample: 16));
+        string output = TempPath("noverify-out.wav");
+
+        bool verified = await _splitter.SplitAsync(
+            source,
+            output,
+            FramesToTime(10, sampleRate),
+            FramesToTime(50, sampleRate),
+            Metadata,
+            verifyIntegrity: false);
+
+        Assert.False(verified);
+        Assert.Equal(pcm.AsSpan(10 * 2, 40 * 2).ToArray(), ReadWavData(output));
+    }
+
+    [Fact]
+    public void VerifyMatch_DifferentFilesOrLengths_ThrowsIntegrityException_IdenticalRangesPass()
+    {
+        string first = TempPath("cmp-a.bin");
+        string second = TempPath("cmp-b.bin");
+        File.WriteAllBytes(first, MakePattern(1024, seed: 94));
+        File.WriteAllBytes(second, MakePattern(1024, seed: 95));
+
+        AudioSplitException ex = Assert.Throws<AudioSplitException>(() =>
+            PcmPayloadComparer.VerifyMatch(first, 0, 1024, second, 0, 1024, "Integrity check failed: the written track does not match the source segment."));
+        Assert.Contains("Integrity check failed", ex.Message);
+
+        AudioSplitException lengthEx = Assert.Throws<AudioSplitException>(() =>
+            PcmPayloadComparer.VerifyMatch(first, 0, 1024, second, 0, 512, "Integrity check failed: the written track does not match the source segment."));
+        Assert.Contains("Integrity check failed", lengthEx.Message);
+
+        PcmPayloadComparer.VerifyMatch(first, 0, 1024, first, 0, 1024, "Integrity check failed: the written track does not match the source segment.");
     }
 
     [Fact]
@@ -754,7 +810,7 @@ public class PcmAudioSplitterTests : IDisposable
         });
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            _splitter.SplitAsync(source, output, TimeSpan.Zero, null, Metadata, progress, cts.Token));
+            _splitter.SplitAsync(source, output, TimeSpan.Zero, null, Metadata, progress: progress, cancellationToken: cts.Token));
 
         Assert.False(File.Exists(output));
         Assert.Equal(sourceBytes, File.ReadAllBytes(source));

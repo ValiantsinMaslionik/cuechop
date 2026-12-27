@@ -15,11 +15,15 @@ public partial class App : Application
     {
         MainWindow window = new();
 
-        // Allow "CueSplit.exe path\to\album.cue" (drag onto the exe, Open with, shortcuts).
-        string[] commandLine = Environment.GetCommandLineArgs();
-        if (commandLine.Length > 1 && !string.IsNullOrWhiteSpace(commandLine[1]))
+        // Allow "CueSplit.exe path\to\album.cue" (drag onto the exe, Open with, shortcuts); several
+        // cue paths start a batch split.
+        string[] cuePaths = Environment.GetCommandLineArgs()
+            .Skip(1)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .ToArray();
+        if (cuePaths.Length > 0)
         {
-            window.OpenCueSheet(commandLine[1]);
+            window.OpenCueSheets(cuePaths);
         }
 
         _window = window;

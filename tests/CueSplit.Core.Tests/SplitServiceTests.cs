@@ -147,7 +147,40 @@ public class SplitServiceTests : IDisposable
         Assert.Equal(2, failed.TrackNumber);
         Assert.False(failed.Succeeded);
         Assert.Equal("boom on track 2", failed.Error);
+        Assert.Null(failed.Verified);
         Assert.False(File.Exists(failed.OutputPath));
+    }
+
+    [Fact]
+    public async Task SplitAsync_VerifiedSplit_RecordsVerifiedTrue()
+    {
+        string cuePath = CreateCue("album.cue", ThreeTrackCue);
+        CreateSource("album.wav");
+
+        FakeSplitter splitter = new(TimeSpan.FromSeconds(400));
+
+        SplitResult result = await new SplitService([splitter]).SplitAsync(cuePath, new SplitOptions(Path.Combine(_root, "out")));
+
+        Assert.True(result.Succeeded);
+        Assert.All(result.Tracks, t => Assert.True(t.Verified));
+        Assert.All(splitter.Calls, c => Assert.True(c.VerifyIntegrity));
+    }
+
+    [Fact]
+    public async Task SplitAsync_VerificationSkipped_RecordsVerifiedNull()
+    {
+        string cuePath = CreateCue("album.cue", ThreeTrackCue);
+        CreateSource("album.wav");
+
+        FakeSplitter splitter = new(TimeSpan.FromSeconds(400)) { VerifyResult = false };
+
+        SplitResult result = await new SplitService([splitter]).SplitAsync(
+            cuePath,
+            new SplitOptions(Path.Combine(_root, "out"), VerifyIntegrity: false));
+
+        Assert.True(result.Succeeded);
+        Assert.All(result.Tracks, t => Assert.Null(t.Verified));
+        Assert.All(splitter.Calls, c => Assert.False(c.VerifyIntegrity));
     }
 
     [Fact]
@@ -656,6 +689,7 @@ public class SplitServiceTests : IDisposable
         string first = Path.Combine(outDir, "01 - First.wav");
         string second = Path.Combine(outDir, "02 - Second.wav");
         Assert.Equal(new[] { first, second }, result.Tracks.Select(t => t.OutputPath));
+        Assert.All(result.Tracks, t => Assert.True(t.Verified));
 
         AudioSourceInfo firstInfo = await pcm.ProbeAsync(first);
         AudioSourceInfo secondInfo = await pcm.ProbeAsync(second);
@@ -775,6 +809,7 @@ public class SplitServiceTests : IDisposable
         TimeSpan Start,
         TimeSpan? End,
         TrackMetadata Metadata,
+        bool VerifyIntegrity,
         IReadOnlyList<double> ProgressValues);
 
     private sealed class FakeSplitter(TimeSpan duration) : IAudioSplitter
@@ -786,6 +821,9 @@ public class SplitServiceTests : IDisposable
         public Func<int, Exception?>? FailOnTrack { get; init; }
 
         public Action<SplitCall>? OnSplit { get; init; }
+
+        /// <summary>Value returned by <see cref="SplitAsync"/>; <see langword="null"/> mirrors <c>verifyIntegrity</c>.</summary>
+        public bool? VerifyResult { get; init; }
 
         public List<string> ProbedPaths { get; } = [];
 
@@ -812,12 +850,13 @@ public class SplitServiceTests : IDisposable
                 "pcm_s16le"));
         }
 
-        public Task SplitAsync(
+        public Task<bool> SplitAsync(
             string sourcePath,
             string outputPath,
             TimeSpan start,
             TimeSpan? end,
             TrackMetadata metadata,
+            bool verifyIntegrity = true,
             IProgress<double>? progress = null,
             CancellationToken cancellationToken = default)
         {
@@ -830,7 +869,7 @@ public class SplitServiceTests : IDisposable
                 progress?.Report(value);
             }
 
-            SplitCall call = new(sourcePath, outputPath, start, end, metadata, values);
+            SplitCall call = new(sourcePath, outputPath, start, end, metadata, verifyIntegrity, values);
             Calls.Add(call);
 
             Report(0.25);
@@ -849,7 +888,7 @@ public class SplitServiceTests : IDisposable
             Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
             File.WriteAllText(outputPath, "track");
             Report(1);
-            return Task.CompletedTask;
+            return Task.FromResult(VerifyResult ?? verifyIntegrity);
         }
     }
 }

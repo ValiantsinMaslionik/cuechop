@@ -15,7 +15,7 @@ namespace CueSplit;
 public sealed partial class MainWindow : Window
 {
     private readonly List<TrackItem> _tracks = [];
-    private readonly RecentFiles _recent;
+    private List<string> _batchQueue = [];    private readonly RecentFiles _recent;
     private readonly string _recentStorePath;
     private CueSheet? _sheet;
     private string? _cuePath;
@@ -40,6 +40,32 @@ public sealed partial class MainWindow : Window
         NameTemplateBox.PlaceholderText = TrackFileNameBuilder.DefaultTemplate;
         NameTemplateHint.Text = "Tokens: {track}, {track:00}, {title}, {performer}, {album}. Leave empty to use the default.";
         UpdateRecentButton();
+
+        // The window/taskbar icon needs the .ico file on disk next to the app (bundled content).
+        try
+        {
+            var candidates = new List<string>
+            {
+                Path.Combine(AppContext.BaseDirectory, "Assets", "cuesplit.ico"),
+                Path.Combine(AppContext.BaseDirectory, "cuesplit.ico"),
+            };
+            if (Environment.ProcessPath is { } processPath
+                && Path.GetDirectoryName(processPath) is { } exeDirectory)
+            {
+                candidates.Add(Path.Combine(exeDirectory, "Assets", "cuesplit.ico"));
+                candidates.Add(Path.Combine(exeDirectory, "cuesplit.ico"));
+            }
+
+            string? iconPath = candidates.FirstOrDefault(File.Exists);
+            if (iconPath is not null)
+            {
+                AppWindow.SetIcon(iconPath);
+            }
+        }
+        catch
+        {
+            // The icon is cosmetic; the app must still start when it cannot be loaded.
+        }
 
         Title = "cuesplit";
         ExtendsContentIntoTitleBar = true;
@@ -67,10 +93,10 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            StorageFile? file = await picker.PickSingleFileAsync();
-            if (file is not null)
+            IReadOnlyList<StorageFile>? files = await picker.PickMultipleFilesAsync();
+            if (files is { Count: > 0 })
             {
-                OpenCueSheet(file.Path);
+                OpenCueSheets(files.Select(f => f.Path).ToArray());
             }
         }
         catch (Exception ex)
@@ -95,17 +121,74 @@ public sealed partial class MainWindow : Window
         }
 
         IReadOnlyList<IStorageItem> items = await e.DataView.GetStorageItemsAsync();
-        StorageFile? cueFile =
-            items.OfType<StorageFile>().FirstOrDefault(f => string.Equals(f.FileType, ".cue", StringComparison.OrdinalIgnoreCase))
-            ?? items.OfType<StorageFile>().FirstOrDefault();
+        List<StorageFile> cueFiles = items.OfType<StorageFile>()
+            .Where(f => string.Equals(f.FileType, ".cue", StringComparison.OrdinalIgnoreCase))
+            .ToList();
 
-        if (cueFile is null)
+        if (cueFiles.Count == 0)
         {
-            ShowMessage(InfoBarSeverity.Error, "Could not open the cue sheet", "Drop a .cue file to open it.");
+            StorageFile? first = items.OfType<StorageFile>().FirstOrDefault();
+            if (first is null)
+            {
+                ShowMessage(InfoBarSeverity.Error, "Could not open the cue sheet", "Drop a .cue file to open it.");
+                return;
+            }
+
+            cueFiles.Add(first);
+        }
+
+        OpenCueSheets(cueFiles.Select(f => f.Path).ToArray());
+    }
+
+    /// <summary>
+    /// Opens one cue sheet, or several: the first is shown immediately and the rest are queued for a
+    /// batch split that writes each sheet's tracks next to that sheet's own cue file.
+    /// </summary>
+    public void OpenCueSheets(IReadOnlyList<string> paths)
+    {
+        if (_isSplitting)
+        {
             return;
         }
 
-        OpenCueSheet(cueFile.Path);
+        var cues = new List<string>();
+        foreach (string path in paths)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                continue;
+            }
+
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(path);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                continue;
+            }
+
+            if (cues.Contains(fullPath, StringComparer.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            cues.Add(fullPath);
+        }
+
+        if (cues.Count == 0)
+        {
+            return;
+        }
+
+        OpenCueSheet(cues[0]);
+        for (int i = 1; i < cues.Count; i++)
+        {
+            _batchQueue.Add(cues[i]);
+        }
+
+        UpdateBatchBanner();
     }
 
     /// <summary>Parses a cue sheet and shows its tracks. Parse errors are surfaced in the error banner.</summary>
@@ -116,6 +199,13 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        _batchQueue.Clear();
+        UpdateBatchBanner();
+        LoadSheet(path);
+    }
+
+    private void LoadSheet(string path)
+    {
         CueSheet sheet;
         try
         {
@@ -152,14 +242,17 @@ public sealed partial class MainWindow : Window
         TrackCountText.Text = sheet.TrackCount == 1 ? "1 track" : $"{sheet.TrackCount} tracks";
         SourceFileText.Text = string.Join(", ", sheet.Files.Select(f => f.Name));
 
-        SetDefaultOutputDirectory(albumTitle);
+        SetDefaultOutputDirectory();
 
-        SplitProgressBar.Value = 0;
-        SplitProgressBar.Visibility = Visibility.Collapsed;
-        CancelButton.Visibility = Visibility.Collapsed;
-        OpenOutputButton.Visibility = Visibility.Collapsed;
-        _lastOutputDirectory = null;
-        SplitButton.IsEnabled = true;
+        if (!_isSplitting)
+        {
+            SplitProgressBar.Value = 0;
+            SplitProgressBar.Visibility = Visibility.Collapsed;
+            CancelButton.Visibility = Visibility.Collapsed;
+            OpenOutputButton.Visibility = Visibility.Collapsed;
+            _lastOutputDirectory = null;
+            SplitButton.IsEnabled = true;
+        }
 
         ErrorBar.IsOpen = false;
         EmptyState.Visibility = Visibility.Collapsed;
@@ -333,16 +426,30 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void SetDefaultOutputDirectory(string albumTitle)
+    private void UpdateBatchBanner()
     {
-        string cueDirectory = Path.GetDirectoryName(_cuePath!) ?? Environment.CurrentDirectory;
-        string baseName = TrackFileNameBuilder.Sanitize(albumTitle + " - tracks");
-        if (string.IsNullOrWhiteSpace(baseName))
+        if (_batchQueue.Count == 0)
         {
-            baseName = "tracks";
+            BatchBar.Visibility = Visibility.Collapsed;
+            return;
         }
 
-        _outputDirectory = Path.Combine(cueDirectory, baseName);
+        BatchText.Text = _batchQueue.Count == 1
+            ? "1 more cue sheet is queued — it will split into its own folder next to its cue."
+            : $"{_batchQueue.Count} more cue sheets are queued — each splits into its own folder next to its cue.";
+        BatchBar.Visibility = Visibility.Visible;
+    }
+
+    private void BatchClearButton_Click(object sender, RoutedEventArgs e)
+    {
+        _batchQueue.Clear();
+        UpdateBatchBanner();
+    }
+
+    private void SetDefaultOutputDirectory()
+    {
+        // By default tracks are written next to the cue sheet; the picker can override this.
+        _outputDirectory = Path.GetDirectoryName(_cuePath!) ?? Environment.CurrentDirectory;
         OutputFolderBox.Text = _outputDirectory;
     }
 
@@ -399,6 +506,12 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (_batchQueue.Count > 0)
+        {
+            await StartBatchSplitAsync();
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(_outputDirectory))
         {
             ShowMessage(InfoBarSeverity.Error, "Could not split the album", "Choose an output folder first.");
@@ -409,17 +522,11 @@ public sealed partial class MainWindow : Window
             OutputDirectory: _outputDirectory,
             Pregap: SelectedPregap,
             NameTemplate: SelectedNameTemplate,
-            OverwriteExisting: OverwriteCheck.IsChecked == true);
+            OverwriteExisting: OverwriteCheck.IsChecked == true,
+            VerifyIntegrity: VerifyCheck.IsChecked == true);
 
         // Managed PCM handling comes first; ffmpeg handles everything else when it is installed.
-        List<IAudioSplitter> splitters = [new PcmAudioSplitter()];
-        FfmpegTools? ffmpeg = FfmpegLocator.Locate();
-        if (ffmpeg is not null)
-        {
-            splitters.Add(new FfmpegAudioSplitter(ffmpeg));
-        }
-
-        SplitService service = new(splitters);
+        SplitService service = new(BuildSplitters());
         using CancellationTokenSource cts = new();
         _splitCts = cts;
 
@@ -455,7 +562,8 @@ public sealed partial class MainWindow : Window
             if (result.Succeeded)
             {
                 string message = result.Tracks.Count == 1 ? "Wrote 1 track" : $"Wrote all {result.Tracks.Count} tracks";
-                StatusText.Text = $"{message} to {options.OutputDirectory}";
+                string verified = result.Tracks.Any(t => t.Verified == true) ? " · cuts verified sample-exact" : string.Empty;
+                StatusText.Text = $"{message} to {options.OutputDirectory}{verified}";
             }
             else
             {
@@ -475,7 +583,7 @@ public sealed partial class MainWindow : Window
         {
             foreach (TrackItem track in _tracks)
             {
-                if (track.IsAudio && track.Status is not ("Done" or "Failed"))
+                if (track.IsAudio && track.Status is not ("Done" or "Done ✓" or "Failed"))
                 {
                     track.Status = "Cancelled";
                 }
@@ -488,7 +596,7 @@ public sealed partial class MainWindow : Window
         {
             foreach (TrackItem track in _tracks)
             {
-                if (track.IsAudio && track.Status is not ("Done" or "Failed" or "Cancelled"))
+                if (track.IsAudio && track.Status is not ("Done" or "Done ✓" or "Failed" or "Cancelled"))
                 {
                     track.Status = "Not written";
                 }
@@ -509,6 +617,161 @@ public sealed partial class MainWindow : Window
             _splitCts = null;
             SetBusy(false);
         }
+    }
+
+    private static List<IAudioSplitter> BuildSplitters()
+    {
+        // Managed PCM handling comes first; ffmpeg handles everything else when it is installed.
+        List<IAudioSplitter> splitters = [new PcmAudioSplitter()];
+        FfmpegTools? ffmpeg = FfmpegLocator.Locate();
+        if (ffmpeg is not null)
+        {
+            splitters.Add(new FfmpegAudioSplitter(ffmpeg));
+        }
+
+        return splitters;
+    }
+
+    /// <summary>
+    /// Splits every queued cue sheet in sequence. Each sheet's tracks are written next to that
+    /// sheet's own cue file, and the track list is re-populated per sheet as the batch runs.
+    /// </summary>
+    private async Task StartBatchSplitAsync()
+    {
+        List<string> queue = [_cuePath!, .. _batchQueue];
+        SplitService service = new(BuildSplitters());
+        using CancellationTokenSource cts = new();
+        _splitCts = cts;
+
+        ErrorBar.IsOpen = false;
+        OpenOutputButton.Visibility = Visibility.Collapsed;
+        _lastOutputDirectory = null;
+        SetBusy(true);
+        SplitProgressBar.Value = 0;
+        SplitProgressBar.Visibility = Visibility.Visible;
+
+        int writtenTracks = 0;
+        int totalTracks = 0;
+        var failures = new List<string>();
+
+        try
+        {
+            for (int index = 0; index < queue.Count; index++)
+            {
+                string cuePath = queue[index];
+                cts.Token.ThrowIfCancellationRequested();
+
+                // Show the next sheet while the batch runs; keep the busy UI state intact.
+                LoadSheet(cuePath);
+                _batchQueue = queue.Skip(index + 1).ToList();
+                UpdateBatchBanner();
+                foreach (TrackItem track in _tracks)
+                {
+                    track.Status = track.IsAudio ? "Queued" : "Data track — skipped";
+                }
+
+                StatusText.Text = $"Batch: sheet {index + 1} of {queue.Count} — {Path.GetFileNameWithoutExtension(cuePath)}";
+
+                string cueDirectory = Path.GetDirectoryName(Path.GetFullPath(cuePath)) ?? Environment.CurrentDirectory;
+                SplitOptions options = new(
+                    OutputDirectory: cueDirectory,
+                    Pregap: SelectedPregap,
+                    NameTemplate: SelectedNameTemplate,
+                    OverwriteExisting: OverwriteCheck.IsChecked == true,
+                    VerifyIntegrity: VerifyCheck.IsChecked == true);
+
+                // Progress<T> is created on the UI thread, so callbacks are marshalled back to the UI thread.
+                int sheetIndex = index;
+                IProgress<SplitProgress> progress = new Progress<SplitProgress>(p => OnBatchProgress(sheetIndex, queue.Count, p));
+
+                try
+                {
+                    SplitResult result = await Task.Run(() => service.SplitAsync(cuePath, options, progress, cts.Token));
+
+                    ApplyFinalStatuses(result);
+                    writtenTracks += result.SucceededCount;
+                    totalTracks += result.Tracks.Count;
+                    foreach (SplitTrackResult failure in result.Failures)
+                    {
+                        failures.Add($"{Path.GetFileNameWithoutExtension(cuePath)}: track {failure.TrackNumber:00} ({failure.Title}): {failure.Error}");
+                    }
+                }
+                catch (Exception ex) when (ex is CueParseException or AudioSplitException or IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+                {
+                    failures.Add($"{Path.GetFileName(cuePath)}: {ex.Message}");
+                    foreach (TrackItem track in _tracks)
+                    {
+                        if (track.IsAudio && track.Status is not ("Done" or "Done ✓" or "Failed"))
+                        {
+                            track.Status = "Not written";
+                        }
+                    }
+                }
+            }
+
+            SplitProgressBar.Value = 100;
+            _batchQueue = [];
+            UpdateBatchBanner();
+
+            if (failures.Count == 0)
+            {
+                StatusText.Text = queue.Count == 1
+                    ? "Batch split finished — wrote 1 track"
+                    : $"Batch split finished — wrote all {totalTracks} tracks from {queue.Count} cue sheets";
+            }
+            else
+            {
+                StatusText.Text = $"Batch split finished — wrote {writtenTracks} of {totalTracks} tracks from {queue.Count} cue sheets";
+                string details = string.Join(Environment.NewLine, failures.Take(6));
+                if (failures.Count > 6)
+                {
+                    details += Environment.NewLine + $"…and {failures.Count - 6} more.";
+                }
+
+                ShowMessage(InfoBarSeverity.Warning, $"{failures.Count} failure(s) across the batch", details);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            foreach (TrackItem track in _tracks)
+            {
+                if (track.IsAudio && track.Status is not ("Done" or "Done ✓" or "Failed"))
+                {
+                    track.Status = "Cancelled";
+                }
+            }
+
+            SplitProgressBar.Visibility = Visibility.Collapsed;
+            StatusText.Text = "Batch split cancelled.";
+        }
+        catch (Exception ex)
+        {
+            SplitProgressBar.Visibility = Visibility.Collapsed;
+            StatusText.Text = "Batch split failed.";
+            ShowMessage(InfoBarSeverity.Error, "Could not split the batch", ex.Message);
+        }
+        finally
+        {
+            _splitCts = null;
+            SetBusy(false);
+        }
+    }
+
+    private void OnBatchProgress(int sheetIndex, int sheetCount, SplitProgress progress)
+    {
+        if (!_isSplitting)
+        {
+            return;
+        }
+
+        TrackItem? track = _tracks.FirstOrDefault(t => t.TrackNumber == progress.CurrentTrack.TrackNumber);
+        if (track is not null && progress.TrackFraction < 1)
+        {
+            track.Status = progress.TrackFraction > 0 ? "Splitting…" : "Starting…";
+        }
+
+        SplitProgressBar.Value = (sheetIndex + progress.OverallFraction) / sheetCount * 100;
+        StatusText.Text = $"Sheet {sheetIndex + 1} of {sheetCount}: splitting track {progress.CurrentTrack.TrackNumber:00}…";
     }
 
     private void OnSplitProgress(SplitProgress progress)
@@ -540,7 +803,9 @@ public sealed partial class MainWindow : Window
 
             if (byTrack.TryGetValue(track.TrackNumber, out SplitTrackResult? outcome))
             {
-                track.Status = outcome.Succeeded ? "Done" : "Failed";
+                track.Status = outcome.Succeeded
+                    ? (outcome.Verified == true ? "Done ✓" : "Done")
+                    : "Failed";
             }
         }
     }
@@ -554,6 +819,7 @@ public sealed partial class MainWindow : Window
         SplitButton.IsEnabled = !busy;
         PregapCombo.IsEnabled = !busy;
         OverwriteCheck.IsEnabled = !busy;
+        VerifyCheck.IsEnabled = !busy;
         OpenOutputButton.IsEnabled = !busy;
         CancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         CancelButton.IsEnabled = busy;

@@ -181,12 +181,17 @@ public sealed class SplitService
             try
             {
                 IProgress<double> trackProgress = new TrackProgressForwarder(i, tracks.Count, track, progress);
-                await splitter
-                    .SplitAsync(sourcePath, outputPath, track.Start, track.End, metadata, trackProgress, cancellationToken)
+                bool verified = await splitter
+                    .SplitAsync(sourcePath, outputPath, track.Start, track.End, metadata, options.VerifyIntegrity, trackProgress, cancellationToken)
                     .ConfigureAwait(false);
 
                 progress?.Report(new SplitProgress(i, tracks.Count, track, 1));
-                results.Add(new SplitTrackResult(track.TrackNumber, metadata.Title, outputPath, Succeeded: true));
+                results.Add(new SplitTrackResult(
+                    track.TrackNumber,
+                    metadata.Title,
+                    outputPath,
+                    Succeeded: true,
+                    Verified: verified ? true : null));
             }
             catch (OperationCanceledException)
             {

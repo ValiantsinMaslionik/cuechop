@@ -20,13 +20,21 @@ public interface IAudioSplitter
     /// to <paramref name="outputPath"/>, preserving the source container and codec.
     /// A <see langword="null"/> <paramref name="end"/> (or one past the end of the audio) means "to end of file".
     /// <paramref name="progress"/> receives values from 0 to 1 for this track.
+    /// When <paramref name="verifyIntegrity"/> is <see langword="true"/> and the backend can verify the
+    /// written file sample-exactly, a mismatch (or a verification step that cannot complete) throws
+    /// <see cref="AudioSplitException"/>.
     /// </summary>
-    Task SplitAsync(
+    /// <returns>
+    /// <see langword="true"/> when the written output was verified sample-exact against the source range;
+    /// <see langword="false"/> when verification was skipped or not applicable.
+    /// </returns>
+    Task<bool> SplitAsync(
         string sourcePath,
         string outputPath,
         TimeSpan start,
         TimeSpan? end,
         TrackMetadata metadata,
+        bool verifyIntegrity = true,
         IProgress<double>? progress = null,
         CancellationToken cancellationToken = default);
 }

@@ -6,6 +6,7 @@
     <RootNamespace>CueSplit</RootNamespace>
     <AssemblyName>CueSplit</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\cuesplit.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <UseWinUI>true</UseWinUI>
     <WindowsPackageType>None</WindowsPackageType>
@@ -27,5 +28,13 @@
 
   <ItemGroup>
     <Manifest Include="$(ApplicationManifest)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Copied next to the exe so AppWindow.SetIcon can load it at runtime; single-file publish
+         extracts bundled content to the extraction directory, where AppContext.BaseDirectory points. -->
+    <Content Include="Assets\cuesplit.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
 </Project>

@@ -338,7 +338,8 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             output,
             TimeSpan.FromSeconds(12.5),
             TimeSpan.FromSeconds(30),
-            metadata);
+            metadata,
+            verifyIntegrity: false);
 
         Assert.Equal(2, runner.Requests.Count);
         Assert.Equal(FfprobePath, runner.Requests[0].FileName);
@@ -560,7 +561,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
                 "progress=end");
         FfmpegAudioSplitter splitter = CreateSplitter(runner);
 
-        await splitter.SplitAsync(source, output, TimeSpan.Zero, TimeSpan.FromSeconds(4), CreateMetadata(), progress);
+        await splitter.SplitAsync(source, output, TimeSpan.Zero, TimeSpan.FromSeconds(4), CreateMetadata(), verifyIntegrity: false, progress: progress);
 
         double[] expected = [0.25, 0.5, 0.75, 1.0];
         Assert.Equal(expected, progress.Values);
@@ -577,7 +578,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             .Respond(new ProcessResult(0, string.Empty, string.Empty), "out_time_us=2500000");
         FfmpegAudioSplitter splitter = CreateSplitter(runner);
 
-        await splitter.SplitAsync(source, output, TimeSpan.Zero, TimeSpan.FromSeconds(10), CreateMetadata(), progress);
+        await splitter.SplitAsync(source, output, TimeSpan.Zero, TimeSpan.FromSeconds(10), CreateMetadata(), verifyIntegrity: false, progress: progress);
 
         double[] expected = [0.25, 1.0];
         Assert.Equal(expected, progress.Values);
@@ -598,7 +599,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
                 "progress=end");
         FfmpegAudioSplitter splitter = CreateSplitter(runner);
 
-        await splitter.SplitAsync(source, output, TimeSpan.Zero, TimeSpan.FromSeconds(10), CreateMetadata(), progress);
+        await splitter.SplitAsync(source, output, TimeSpan.Zero, TimeSpan.FromSeconds(10), CreateMetadata(), verifyIntegrity: false, progress: progress);
 
         double[] expected = [0.0, 1.0];
         Assert.Equal(expected, progress.Values);
@@ -620,7 +621,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
                 "progress=end");
         FfmpegAudioSplitter splitter = CreateSplitter(runner);
 
-        await splitter.SplitAsync(source, output, TimeSpan.FromSeconds(5), null, CreateMetadata(), progress);
+        await splitter.SplitAsync(source, output, TimeSpan.FromSeconds(5), null, CreateMetadata(), verifyIntegrity: false, progress: progress);
 
         double[] expected = [1.0];
         Assert.Equal(expected, progress.Values);
@@ -641,7 +642,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
                 "progress=continue");
         FfmpegAudioSplitter splitter = CreateSplitter(runner);
 
-        await splitter.SplitAsync(source, output, TimeSpan.FromSeconds(5), null, CreateMetadata(), progress);
+        await splitter.SplitAsync(source, output, TimeSpan.FromSeconds(5), null, CreateMetadata(), verifyIntegrity: false, progress: progress);
 
         double[] expected = [1.0];
         Assert.Equal(expected, progress.Values);
@@ -690,11 +691,149 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             });
         FfmpegAudioSplitter splitter = CreateSplitter(runner);
 
-        await splitter.SplitAsync(source, output, TimeSpan.Zero, TimeSpan.FromSeconds(5), CreateMetadata());
+        await splitter.SplitAsync(source, output, TimeSpan.Zero, TimeSpan.FromSeconds(5), CreateMetadata(), verifyIntegrity: false);
 
         byte[] expectedOutput = [0x10, 0x20, 0x30];
         Assert.Equal(expectedOutput, File.ReadAllBytes(output));
         Assert.Equal(originalSource, File.ReadAllBytes(source));
+    }
+
+    [Fact]
+    public async Task SplitAsync_VerifyDisabled_ReturnsFalseAndRunsNoVerification()
+    {
+        string source = CreateSource();
+        string output = OutputPath();
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
+            .Respond(request =>
+            {
+                File.WriteAllBytes(output, [0x01]);
+                return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+            });
+        FfmpegAudioSplitter splitter = CreateSplitter(runner);
+
+        bool verified = await splitter.SplitAsync(
+            source,
+            output,
+            TimeSpan.Zero,
+            TimeSpan.FromSeconds(5),
+            CreateMetadata(),
+            verifyIntegrity: false);
+
+        Assert.False(verified);
+        Assert.Equal(2, runner.Requests.Count);
+        Assert.True(File.Exists(output));
+    }
+
+    [Fact]
+    public async Task SplitAsync_StreamCopyCodec_ReturnsFalseWithoutVerification()
+    {
+        string source = CreateSource("album.mp3");
+        string output = OutputPath("track.mp3");
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("mp3"), string.Empty))
+            .Respond(request =>
+            {
+                File.WriteAllBytes(output, [0x01]);
+                return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+            });
+        FfmpegAudioSplitter splitter = CreateSplitter(runner);
+
+        bool verified = await splitter.SplitAsync(source, output, TimeSpan.Zero, null, CreateMetadata());
+
+        Assert.False(verified);
+        Assert.Equal(2, runner.Requests.Count);
+        Assert.True(File.Exists(output));
+    }
+
+    [Fact]
+    public async Task SplitAsync_FlacVerification_MatchingDecodes_ReturnsTrueAndDeletesTempFiles()
+    {
+        string source = CreateSource();
+        string output = OutputPath();
+        byte[] payload = BuildPattern(44100 * 4, seed: 7);
+        List<string> tempPaths = [];
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
+            .Respond(request =>
+            {
+                File.WriteAllBytes(output, [0x01]);
+                return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+            })
+            .Respond(request => DecodeResponse(request, tempPaths, payload))
+            .Respond(request => DecodeResponse(request, tempPaths, payload));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner);
+
+        bool verified = await splitter.SplitAsync(source, output, TimeSpan.Zero, TimeSpan.FromSeconds(1), CreateMetadata());
+
+        Assert.True(verified);
+        Assert.True(File.Exists(output));
+        Assert.Equal(4, runner.Requests.Count);
+
+        // First decode reads the written track, second decodes the source segment with -ss/-t.
+        IReadOnlyList<string> outputDecodeArgs = runner.Requests[2].Arguments;
+        Assert.Equal(output, outputDecodeArgs[IndexOf(outputDecodeArgs, "-i") + 1]);
+        Assert.DoesNotContain("-ss", outputDecodeArgs);
+        IReadOnlyList<string> sourceDecodeArgs = runner.Requests[3].Arguments;
+        Assert.Equal(source, sourceDecodeArgs[IndexOf(sourceDecodeArgs, "-i") + 1]);
+        Assert.Equal("0.000000", sourceDecodeArgs[IndexOf(sourceDecodeArgs, "-ss") + 1]);
+        Assert.Equal("1.000000", sourceDecodeArgs[IndexOf(sourceDecodeArgs, "-t") + 1]);
+
+        Assert.Equal(2, tempPaths.Count);
+        Assert.All(tempPaths, path => Assert.False(File.Exists(path)));
+    }
+
+    [Fact]
+    public async Task SplitAsync_FlacVerification_MismatchedDecodes_ThrowsAndDeletesOutput()
+    {
+        string source = CreateSource();
+        string output = OutputPath();
+        byte[] outputPayload = BuildPattern(44100 * 4, seed: 8);
+        byte[] sourcePayload = (byte[])outputPayload.Clone();
+        sourcePayload[^1] ^= 0xFF;
+        List<string> tempPaths = [];
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
+            .Respond(request =>
+            {
+                File.WriteAllBytes(output, [0x01]);
+                return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+            })
+            .Respond(request => DecodeResponse(request, tempPaths, outputPayload))
+            .Respond(request => DecodeResponse(request, tempPaths, sourcePayload));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner);
+
+        AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() =>
+            splitter.SplitAsync(source, output, TimeSpan.Zero, TimeSpan.FromSeconds(1), CreateMetadata()));
+
+        Assert.Contains("Integrity check failed", ex.Message);
+        Assert.False(File.Exists(output));
+        Assert.Equal(2, tempPaths.Count);
+        Assert.All(tempPaths, path => Assert.False(File.Exists(path)));
+    }
+
+    [Fact]
+    public async Task SplitAsync_FlacVerification_DecodeFailure_ThrowsIntegrityExceptionAndDeletesOutput()
+    {
+        string source = CreateSource();
+        string output = OutputPath();
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
+            .Respond(request =>
+            {
+                File.WriteAllBytes(output, [0x01]);
+                return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+            })
+            .Respond(new ProcessResult(1, string.Empty, "  decode boom  \n"));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner);
+
+        AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() =>
+            splitter.SplitAsync(source, output, TimeSpan.Zero, TimeSpan.FromSeconds(1), CreateMetadata()));
+
+        Assert.Contains("Integrity check failed", ex.Message);
+        Assert.Contains("decode boom", ex.Message);
+        Assert.False(File.Exists(output));
+        Assert.Equal(3, runner.Requests.Count);
     }
 
     [Fact]
@@ -720,8 +859,8 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             TimeSpan.Zero,
             TimeSpan.FromSeconds(10),
             CreateMetadata(),
-            progress,
-            cts.Token));
+            progress: progress,
+            cancellationToken: cts.Token));
 
         Assert.False(File.Exists(output));
         Assert.True(File.Exists(source));
@@ -801,6 +940,50 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
 
     private string OutputPath(string name = "track.flac") => Path.Combine(_workspace.Root, name);
 
+    private static Task<ProcessResult> DecodeResponse(ProcessRunRequest request, ICollection<string> tempPaths, byte[] payload)
+    {
+        string wavPath = request.Arguments[^1];
+        tempPaths.Add(wavPath);
+        File.WriteAllBytes(wavPath, BuildPcm16Wav(payload));
+        return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+    }
+
+    private static byte[] BuildPattern(int length, int seed)
+    {
+        byte[] data = new byte[length];
+        for (int i = 0; i < length; i++)
+        {
+            data[i] = (byte)((i * 31) + (seed * 13) + 3);
+        }
+
+        return data;
+    }
+
+    private static byte[] BuildPcm16Wav(byte[] pcm, int sampleRate = 44100, int channels = 2)
+    {
+        int blockAlign = channels * 2;
+        using MemoryStream stream = new();
+        using (BinaryWriter writer = new(stream))
+        {
+            writer.Write("RIFF"u8);
+            writer.Write(36 + pcm.Length);
+            writer.Write("WAVE"u8);
+            writer.Write("fmt "u8);
+            writer.Write(16);
+            writer.Write((short)1);
+            writer.Write((short)channels);
+            writer.Write(sampleRate);
+            writer.Write(sampleRate * blockAlign);
+            writer.Write((short)blockAlign);
+            writer.Write((short)16);
+            writer.Write("data"u8);
+            writer.Write(pcm.Length);
+            writer.Write(pcm);
+        }
+
+        return stream.ToArray();
+    }
+
     private async Task<(IReadOnlyList<string> FfmpegArguments, IReadOnlyList<ProcessRunRequest> Requests)> SplitAndCaptureAsync(
         string codec,
         TimeSpan start,
@@ -814,7 +997,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             .Respond(new ProcessResult(0, string.Empty, string.Empty));
         FfmpegAudioSplitter splitter = CreateSplitter(runner);
 
-        await splitter.SplitAsync(source, output, start, end, metadata);
+        await splitter.SplitAsync(source, output, start, end, metadata, verifyIntegrity: false);
 
         Assert.Equal(2, runner.Requests.Count);
         Assert.Equal(FfprobePath, runner.Requests[0].FileName);

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using CueSplit.Core.Audio.Ffmpeg;
+using CueSplit.Core.Audio.Pcm;
 
 namespace CueSplit.Core.Audio;
 
@@ -214,12 +215,13 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
         }
     }
 
-    public async Task SplitAsync(
+    public async Task<bool> SplitAsync(
         string sourcePath,
         string outputPath,
         TimeSpan start,
         TimeSpan? end,
         TrackMetadata metadata,
+        bool verifyIntegrity = true,
         IProgress<double>? progress = null,
         CancellationToken cancellationToken = default)
     {
@@ -337,6 +339,163 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
         }
 
         Report(1.0);
+
+        // Stream-copied frame formats cannot be verified sample-exactly; lossless re-encodes can.
+        if (!verifyIntegrity || string.Equals(encoder, "copy", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        try
+        {
+            await VerifyIntegrityAsync(sourceFullPath, start, end, outputFullPath, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch
+        {
+            TryDeletePartialOutput(outputFullPath);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Verifies that <paramref name="outputPath"/> decodes to exactly the same samples as the segment
+    /// [<paramref name="start"/>, <paramref name="end"/>) of <paramref name="sourcePath"/>. Both sides are
+    /// decoded to canonical PCM WAV temp files with ffmpeg and compared payload byte for payload byte.
+    /// Throws <see cref="AudioSplitException"/> when the decoded audio differs or a decode step fails.
+    /// </summary>
+    internal async Task VerifyIntegrityAsync(
+        string sourcePath,
+        TimeSpan start,
+        TimeSpan? end,
+        string outputPath,
+        CancellationToken cancellationToken = default)
+    {
+        string outputDecodedPath = CreateTempWavPath();
+        string sourceDecodedPath = CreateTempWavPath();
+        try
+        {
+            await DecodeForVerificationAsync(outputPath, startSeconds: null, durationSeconds: null, outputDecodedPath, cancellationToken)
+                .ConfigureAwait(false);
+            await DecodeForVerificationAsync(
+                    sourcePath,
+                    FormatSeconds(start),
+                    end.HasValue ? FormatSeconds(end.Value - start) : null,
+                    sourceDecodedPath,
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            PcmFormat outputFormat = ReadDecodedPcm(outputDecodedPath);
+            PcmFormat sourceFormat = ReadDecodedPcm(sourceDecodedPath);
+
+            if (outputFormat.SampleRate != sourceFormat.SampleRate || outputFormat.Channels != sourceFormat.Channels)
+            {
+                throw new AudioSplitException("Integrity check failed: decoded track does not match the source segment.");
+            }
+
+            PcmPayloadComparer.VerifyMatch(
+                outputDecodedPath,
+                outputFormat.DataOffset,
+                outputFormat.TotalSamples * outputFormat.BlockAlign,
+                sourceDecodedPath,
+                sourceFormat.DataOffset,
+                sourceFormat.TotalSamples * sourceFormat.BlockAlign,
+                "Integrity check failed: decoded track does not match the source segment.",
+                cancellationToken);
+        }
+        finally
+        {
+            TryDeleteTempFile(outputDecodedPath);
+            TryDeleteTempFile(sourceDecodedPath);
+        }
+    }
+
+    private async Task DecodeForVerificationAsync(
+        string inputPath,
+        string? startSeconds,
+        string? durationSeconds,
+        string wavPath,
+        CancellationToken cancellationToken)
+    {
+        var arguments = new List<string>
+        {
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel", "error",
+            "-y",
+        };
+
+        if (startSeconds is not null)
+        {
+            arguments.Add("-ss");
+            arguments.Add(startSeconds);
+        }
+
+        if (durationSeconds is not null)
+        {
+            arguments.Add("-t");
+            arguments.Add(durationSeconds);
+        }
+
+        arguments.Add("-i");
+        arguments.Add(inputPath);
+        arguments.Add("-map");
+        arguments.Add("0:a:0");
+        arguments.Add("-c:a");
+        arguments.Add("pcm_s16le");
+        arguments.Add("-f");
+        arguments.Add("wav");
+        arguments.Add(wavPath);
+
+        ProcessResult result;
+        try
+        {
+            result = await _runner.RunAsync(_tools.FfmpegPath, arguments, onStandardOutputLine: null, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw new AudioSplitException($"Integrity check failed: {ex.Message}", ex);
+        }
+
+        if (result.ExitCode != 0)
+        {
+            throw new AudioSplitException(
+                $"Integrity check failed: ffmpeg could not decode '{inputPath}' (exit code {result.ExitCode}){FormatStderrSuffix(result.StandardError)}");
+        }
+    }
+
+    private static PcmFormat ReadDecodedPcm(string path)
+    {
+        try
+        {
+            return PcmHeaderReader.Read(path);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new AudioSplitException($"Integrity check failed: {ex.Message}", ex);
+        }
+    }
+
+    private static string CreateTempWavPath() =>
+        Path.Combine(Path.GetTempPath(), $"cuesplit-verify-{Guid.NewGuid():N}.wav");
+
+    private static void TryDeleteTempFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            // Best-effort cleanup of a verification temp file.
+        }
     }
 
     private static string ResolveEncoder(string codec, string sourcePath)

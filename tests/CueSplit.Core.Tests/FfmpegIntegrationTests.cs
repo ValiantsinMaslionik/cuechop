@@ -249,6 +249,90 @@ public sealed class FfmpegIntegrationTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Flac_VerifyIntegrity_ReturnsTrueAndOutputIsSampleExact()
+    {
+        FfmpegTools? tools = FfmpegLocator.Locate();
+        if (tools is null)
+        {
+            return;
+        }
+
+        string sourceWav = Path.Combine(_root, "tone-verify.wav");
+        string sourceFlac = Path.Combine(_root, "album-verify.flac");
+        GenerateToneWav(tools, sourceWav);
+        RunFfmpeg(tools, "-hide_banner", "-loglevel", "error", "-y", "-i", sourceWav, "-c:a", "flac", sourceFlac);
+
+        string output = Path.Combine(_root, "out-verify.flac");
+        var metadata = new TrackMetadata(1, 1, "Verified", "Artist", "Album", "Album Artist", "Test", "2026");
+        FfmpegAudioSplitter splitter = new(tools);
+
+        bool verified = await splitter.SplitAsync(sourceFlac, output, TimeSpan.Zero, TimeSpan.FromSeconds(1), metadata);
+
+        Assert.True(verified);
+        Assert.True(File.Exists(output));
+        Assert.Equal("flac", ProbeFormat(tools, output)["format_name"].GetString());
+        Assert.Equal(
+            DecodeToPcm(tools, output),
+            DecodeSegmentToPcm(tools, sourceFlac, "0.000000", "1.000000"));
+    }
+
+    [Fact]
+    public async Task Mp3_VerifyIntegrity_StreamCopyIsSkippedAndReturnsFalse()
+    {
+        FfmpegTools? tools = FfmpegLocator.Locate();
+        if (tools is null)
+        {
+            return;
+        }
+
+        string sourceWav = Path.Combine(_root, "tone-verify-mp3.wav");
+        string sourceMp3 = Path.Combine(_root, "album-verify.mp3");
+        GenerateToneWav(tools, sourceWav);
+        RunFfmpeg(tools, "-hide_banner", "-loglevel", "error", "-y", "-i", sourceWav, "-c:a", "libmp3lame", "-b:a", "192k", sourceMp3);
+
+        string output = Path.Combine(_root, "out-verify.mp3");
+        var metadata = new TrackMetadata(1, 1, "Verified", "Artist", "Album", "Album Artist", "Test", "2026");
+
+        bool verified = await new FfmpegAudioSplitter(tools)
+            .SplitAsync(sourceMp3, output, TimeSpan.Zero, TimeSpan.FromSeconds(1), metadata);
+
+        Assert.False(verified);
+        Assert.True(File.Exists(output));
+        Assert.Equal("mp3", ProbeFormat(tools, output)["format_name"].GetString());
+    }
+
+    [Fact]
+    public async Task Flac_Verification_AgainstWrongSourceSegment_ThrowsIntegrityException()
+    {
+        FfmpegTools? tools = FfmpegLocator.Locate();
+        if (tools is null)
+        {
+            return;
+        }
+
+        string sourceWav = Path.Combine(_root, "tone-verify-mismatch.wav");
+        string sourceFlac = Path.Combine(_root, "album-verify-mismatch.flac");
+        GenerateToneWav(tools, sourceWav);
+        RunFfmpeg(tools, "-hide_banner", "-loglevel", "error", "-y", "-i", sourceWav, "-c:a", "flac", sourceFlac);
+
+        string output = Path.Combine(_root, "out-verify-mismatch.flac");
+        var metadata = new TrackMetadata(1, 1, "Mismatch", "Artist", "Album", "Album Artist", "Test", "2026");
+        FfmpegAudioSplitter splitter = new(tools);
+
+        bool verified = await splitter.SplitAsync(
+            sourceFlac, output, TimeSpan.Zero, TimeSpan.FromSeconds(1), metadata, verifyIntegrity: false);
+        Assert.False(verified);
+
+        // The output holds source[0, 1) (the 440 Hz tone); verifying it against source[0.5, 1.5)
+        // (phase-shifted 440 Hz plus the start of the 880 Hz tone) must fail.
+        AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() =>
+            splitter.VerifyIntegrityAsync(sourceFlac, TimeSpan.FromSeconds(0.5), TimeSpan.FromSeconds(1.5), output));
+
+        Assert.Contains("Integrity", ex.Message);
+        Assert.True(File.Exists(output));
+    }
+
     private static void GenerateToneWav(FfmpegTools tools, string path) =>
         RunFfmpeg(
             tools,
@@ -282,6 +366,19 @@ public sealed class FfmpegIntegrationTests : IDisposable
         string stderr = process.StandardError.ReadToEnd();
         process.WaitForExit();
         Assert.True(process.ExitCode == 0, $"ffmpeg decode failed ({process.ExitCode}): {stderr}");
+        return buffer.ToArray();
+    }
+
+    private static byte[] DecodeSegmentToPcm(FfmpegTools tools, string path, string startSeconds, string durationSeconds)
+    {
+        using Process process = Start(
+            tools.FfmpegPath,
+            ["-nostdin", "-hide_banner", "-loglevel", "error", "-ss", startSeconds, "-t", durationSeconds, "-i", path, "-f", "s16le", "-acodec", "pcm_s16le", "-"]);
+        using MemoryStream buffer = new();
+        process.StandardOutput.BaseStream.CopyTo(buffer);
+        string stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, $"ffmpeg segment decode failed ({process.ExitCode}): {stderr}");
         return buffer.ToArray();
     }
 
