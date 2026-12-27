@@ -4,6 +4,18 @@ Windows desktop app (WinUI 3 / Windows App SDK, .NET 10, C#) that splits a singl
 
 Splitting must not change the source format: every output track keeps the same container and codec as its source file. WAV/AIFF PCM is sliced sample-exactly in managed code; compressed formats go through a user-installed `ffmpeg` (never bundled). Source audio and `.cue` files are never modified in place; output goes to a separate directory.
 
+## Project Context
+
+.NET 10 desktop app for Windows 10/11 x64, built with WinUI 3 (Windows App SDK 2.7), unpackaged. The UI is thin: `MainWindow` hosts XAML bound to plain C# models (`TrackItem` implements `INotifyPropertyChanged`), and all parsing, planning, splitting, and verification logic lives in the UI-free `CueSplit.Core` library, unit-tested without a window.
+
+## Tech Stack
+
+- **.NET 10** / C# — WinUI 3 app (`net10.0-windows10.0.19041.0`, x64) + `net10.0` class library.
+- **UI framework** — WinUI 3 / Windows App SDK 2.7 (`Microsoft.WindowsAppSDK.WinUI` + `.DWrite`), unpackaged, custom themed `TitleBar` over Mica.
+- **Audio** — managed sample-exact PCM slicing (WAV/AIFF); user-installed ffmpeg/ffprobe for compressed formats, located at runtime (never bundled).
+- **Testing** — xUnit (`tests/CueSplit.Core.Tests`), real-ffmpeg integration tests that skip when ffmpeg is absent, and a PowerShell UI Automation smoke suite (`tests/UiSmoke`).
+- **Publishing** — single self-contained `CueSplit.exe` (~71 MB compressed, no install needed), versioned `YYMM.NN` by the manual `publish` workflow.
+
 ## Status
 
 Milestone 1 (scaffold + cue parsing + track list UI) and Milestone 2 (split engine + split UI) are done. The ffmpeg backend is verified end-to-end against a real install (ffmpeg/ffprobe 9.1 at `D:\apps\ffmpeg-9.1-full_build\bin`, listed in the user registry `PATH` — a process with a stale environment still finds it). All backends embed tags (title, artist, album, album artist, date, genre, track) resolved from the cue sheet with fallback to tags already in the source file. UI polish is in: custom name template with live first-file preview, recent files menu, an `Open folder` button after a run, batch splitting of several cue sheets, sample-exact integrity verification of lossless cuts, and an app icon. Publishing is a single self-contained compressed `CueSplit.exe` (the .NET runtime and the Windows App SDK are bundled inside; no install needed), versioned `YYMM.NN` and produced on demand by the manual `publish` workflow; merges to `main` only build and test (`release` workflow).
