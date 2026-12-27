@@ -1,0 +1,376 @@
+# CueSplit — Design & Architecture Spec
+
+This document is the authoritative description of how CueSplit is designed and built. It is the base for future updates and improvements: before changing behavior, update this spec (and `AGENTS.md`) in the same change set.
+
+Related documents:
+
+- `README.md` — user-facing overview, download, and usage.
+- `AGENTS.md` — working conventions, commands, and component notes for agents.
+
+---
+
+## 1. Purpose & scope
+
+CueSplit is a Windows desktop app that splits a single-file audio album (FLAC, WAV, AIFF, MP3, …) into per-track files using a `.cue` sheet.
+
+**Hard requirements (non-negotiable invariants):**
+
+1. **Format preservation** — every output track keeps the same container and codec as its source file. Splitting never transcodes to a different format.
+2. **Sample accuracy** — WAV/AIFF PCM is sliced sample-exactly in managed code; lossless compressed formats (FLAC, ALAC, WavPack, TTA) are re-encoded to themselves so cuts are sample-exact; frame-oriented formats (MP3, AAC, Opus, …) are stream-copied and cut at frame boundaries (up to ±1 frame, ≈ 26 ms).
+3. **Sources are immutable** — source audio and `.cue` files are never modified or overwritten in place. Output goes to a separate directory (by default the cue's own directory).
+4. **No bundled ffmpeg** — compressed formats go through a *user-installed* `ffmpeg`/`ffprobe` pair, located at runtime.
+
+---
+
+## 2. High-level architecture
+
+```
+┌───────────────────────────────────────────────────────────────┐
+│ src/CueSplit  (WinUI 3 app, net10.0-windows10.0.19041.0)      │
+│  MainWindow.xaml(.cs)   window, options, track list, batch     │
+│  TrackItem.cs           observable row model                   │
+│  App.xaml(.cs)          launch, command-line cue paths         │
+│  Assets/cuesplit.ico    app icon                               │
+└──────────────────────────────┬────────────────────────────────┘
+                               │ references
+┌──────────────────────────────▼────────────────────────────────┐
+│ src/CueSplit.Core  (platform-neutral library, net10.0)         │
+│  Cue model & parser    CueParser, CueSheet, CueFile, CueTrack  │
+│  Planning & naming     SplitPlanner, TrackFileNameBuilder      │
+│  Orchestration         SplitService, SplitOptions, SplitResult │
+│  UI support            RecentFiles (persisted recent list)     │
+│  Audio backends        IAudioSplitter, PCM + ffmpeg backends   │
+└──────────────────────────────┬────────────────────────────────┘
+                               │ tested by
+┌──────────────────────────────▼────────────────────────────────┐
+│ tests/CueSplit.Core.Tests   xUnit unit + integration tests     │
+│ tests/UiSmoke               PowerShell UI Automation smoke     │
+└────────────────────────────────────────────────────────────────┘
+```
+
+**Dependency rules**
+
+- `CueSplit.Core` is UI-free and platform-neutral (`net10.0`). It never references WinUI, Windows App SDK, or any UI package. Everything in it must be testable without a window.
+- `CueSplit` (the app) depends only on `CueSplit.Core`, `Microsoft.WindowsAppSDK.WinUI`, and `Microsoft.WindowsAppSDK.DWrite`.
+- The app owns all UI, settings persistence paths, and process/Explorer launching. Core owns all audio, parsing, planning, and orchestration logic.
+
+---
+
+## 3. Solution layout
+
+```
+CueSplit.slnx
+├── src/CueSplit.Core/
+│   ├── CueParser.cs, CueSheet.cs, CueFile.cs, CueTrack.cs, CueIndex.cs,
+│   │   CueTime.cs, CueParseException.cs           # cue model & parsing
+│   ├── SplitPlanner.cs, PlannedTrack.cs, SplitPlan.cs,
+│   │   PregapHandling.cs, TrackFileNameBuilder.cs  # planning & naming
+│   ├── SplitService.cs, SplitOptions.cs, SplitProgress.cs,
+│   │   SplitResult.cs                              # orchestration
+│   ├── RecentFiles.cs                              # persisted recent list
+│   └── Audio/
+│       ├── IAudioSplitter.cs, AudioSourceInfo.cs, TrackMetadata.cs,
+│       │   AudioSplitException.cs, AudioTags.cs
+│       ├── PcmAudioSplitter.cs
+│       ├── Pcm/        PcmHeaderReader, PcmFormat, PcmFileWriter,
+│       │               RiffInfo, Id3v2Tag, PcmPayloadComparer
+│       ├── FfmpegAudioSplitter.cs, FfmpegLocator.cs, FfmpegTools.cs
+│       └── Ffmpeg/     IProcessRunner, SystemProcessRunner
+├── src/CueSplit/
+│   ├── App.xaml(.cs), MainWindow.xaml(.cs), TrackItem.cs
+│   ├── Assets/cuesplit.ico, cuesplit-icon.png
+│   └── Properties/PublishProfiles/{SingleFile-win-x64,NativeAot-win-x64}.pubxml
+├── tests/CueSplit.Core.Tests/          # xUnit, per-component classes
+├── tests/UiSmoke/run-ui-smoke.ps1      # UI Automation smoke suite
+├── docs/ARCHITECTURE.md                # this document
+├── README.md, AGENTS.md
+```
+
+---
+
+## 4. Core library design
+
+### 4.1 Cue model & parsing
+
+**Model** (`CueSheet`, `CueFile`, `CueTrack`, `CueIndex`, `CueTime`)
+
+- `CueSheet`: album-level metadata (`Title`, `Performer`, `Songwriter`, `Catalog`, `Genre`/`Date`/`Comment`/`DiscId` from `REM` entries, all `REM` key/values) plus the ordered `Files` list. `Tracks` flattens all files; `TrackCount` sums them.
+- `CueFile`: one `FILE` section — `Name` (exactly as written; may be relative) and `Type` (e.g. `WAVE`, `MP3`, `FLAC`), plus its `Tracks`.
+- `CueTrack`: `Number` (1–99), `TrackMode` (`AUDIO` or a CD-ROM mode; `IsAudio` is `AUDIO` case-insensitively), `Title`, `Performer`, `Songwriter`, `Isrc`, `Flags`, all `Indexes`, `Index00` (nullable), `Start` (from `INDEX 01`), and parsed-but-not-split `Pregap`/`Postgap` commands.
+- `CueTime`: `readonly record struct` in `mm:ss:ff`, 75 frames/second (1 frame = 1/75 s = 588 samples at 44.1 kHz). Minutes are not wrapped at 60. Compare/order via `TotalFrames`; conversion via `ToTimeSpan()`.
+
+**Parser** (`CueParser`)
+
+- Entry points: `ParseFile(path)` (auto-detect encoding), `ParseFile(path, encoding)`, `Parse(text)`.
+- Encoding detection: UTF-8 BOM, UTF-16 LE/BE BOM, then strict UTF-8 with a fallback to the system ANSI code page (registered via `CodePagesEncodingProvider`), then Latin-1.
+- Rules: keywords are case-insensitive; string values may be double-quoted (one surrounding pair); unknown directives are ignored (slightly non-standard sheets still load); `FILE` without a type defaults to `WAVE`; unquoted file names accept a trailing type token only when it looks like one (ASCII letters/digits, 2–10 chars).
+- Album-level fields (`TITLE`, `PERFORMER`, `SONGWRITER`, `CATALOG`, `REM`) are only recognized before the first `FILE`; inside a `TRACK`, they apply to the track. `REM` inside a track is ignored.
+- Validation failures throw `CueParseException` carrying the **1-based line number**: no `FILE` entries; `FILE` without tracks; `TRACK` before any `FILE` or out of order (a track must start after the previous track in the same file); `TRACK` number outside 1–99; `INDEX` outside 0–99, duplicate index numbers, `INDEX 00` after `INDEX 01`, missing/invalid `mm:ss:ff` times; a track without `INDEX 01`.
+- Multi-`FILE` sheets are fully supported; track start ordering is enforced per file, so times reset at each `FILE`.
+
+### 4.2 Planning & naming
+
+**Split semantics.** Track N runs from its `INDEX 01` to the next track's start in the same file; the last track in a file runs to end of audio. `INDEX 00`/pregap audio between tracks is assigned by `PregapHandling`:
+
+| Mode | Track N ends at | Track N starts at |
+|---|---|---|
+| `AppendToPreviousTrack` (default) | next track's `INDEX 01` | own `INDEX 01` |
+| `PrependToNextTrack` | next track's `INDEX 01` | own `INDEX 00` (or `INDEX 01` if absent) |
+| `RemoveGaps` | next track's `INDEX 00` (or `INDEX 01`) | own `INDEX 01` |
+
+`PREGAP`/`POSTGAP` commands (silence not present in the source file) are parsed and exposed on `CueTrack` but are not applied to ranges.
+
+**`SplitPlanner.CreatePlan(sheet, pregap, nameTemplate)`** (pure, no I/O)
+
+- One `PlannedTrack` per cue track, in sheet order, including non-audio tracks (the service filters them later).
+- Computes `Start`/`End` per the table above; `End == null` means "to end of audio". Throws `InvalidOperationException` when a track would end before it starts (e.g. a next-track `INDEX 00` earlier than this track's start).
+- Resolves each track's display `Title` (`Track NN` fallback) and `Performer` (track performer → album performer → empty).
+- Builds output names via `TrackFileNameBuilder`, then makes them unique with case-insensitive ` (2)`, ` (3)`, … suffixes before the extension.
+- Output extension comes from the source file name in the sheet, else from a `FILE`-type map (`WAVE→.wav`, `MP3→.mp3`, `FLAC→.flac`, `AIFF→.aiff`, `AIFC→.aif`, `OGG→.ogg`, `OPUS→.opus`, `APE→.ape`, `WAVPACK/WV→.wv`, `M4A/MP4→.m4a`, `BINARY→.bin`, unknown → `.wav`).
+
+**`TrackFileNameBuilder`**
+
+- `DefaultTemplate` = `"{track:00} - {title}"`.
+- Tokens: `{track}`, `{track:00}` (zero-padded to the given width), `{title}`, `{performer}`, `{album}`. Unknown tokens stay literal.
+- `Sanitize`: replaces Windows-invalid characters (`< > : " / \ | ? *`) and control characters with `_`, trims whitespace and trailing dots/spaces, prefixes reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`) with `_`, truncates to 150 chars (surrogate-safe).
+- Blank template or empty result falls back to `Track NN`.
+- File names never use source-file tag fallback (only cue-resolved values), so names are stable regardless of the audio file's tags.
+
+### 4.3 Orchestration — `SplitService`
+
+`SplitService(IEnumerable<IAudioSplitter>)` runs a whole split. Phases, in order (all pre-flight happens **before anything is written**):
+
+1. **Parse** the cue (file must exist).
+2. **Plan** tracks and filter to audio tracks; an all-data sheet returns an empty `SplitResult`.
+3. **Resolve sources**: every referenced `FILE` name is resolved relative to the cue's directory and must exist.
+4. **Select backends**: the first splitter whose `CanHandle` returns true per source file. The app registers `PcmAudioSplitter` first, then `FfmpegAudioSplitter` when ffmpeg is located, so managed PCM always wins for WAV/AIFF. No backend → `AudioSplitException` with a clear "needs ffmpeg" message.
+5. **Probe** each distinct source exactly once (`ProbeAsync`), caching `AudioSourceInfo`.
+6. **Validate ranges** against the real audio duration (negative start, start ≥ duration, end > duration all throw).
+7. **Pre-flight outputs** without touching the disk: full-path output calculations; **protected inputs** (all source files + the cue sheet, case-insensitive) can never be outputs (`InvalidOperationException`); duplicate output paths are rejected; existing outputs abort the run unless `OverwriteExisting`.
+8. **Write**: create the output directory, then per track: report progress, resolve metadata (`BuildMetadata`), split, report completion. Per-track failures are recorded as `SplitTrackResult(Succeeded: false, Error)` and the run **continues**. Cancellation throws `OperationCanceledException` (the app's UI shows "Cancelled" for unwritten tracks).
+
+**`SplitOptions`** — `OutputDirectory`, `Pregap` (default `AppendToPreviousTrack`), `NameTemplate` (null → default), `OverwriteExisting`, `VerifyIntegrity` (default `true`).
+
+**`SplitProgress`** — `(CompletedTracks, TotalTracks, CurrentTrack, TrackFraction)` with a computed `OverallFraction` (0–1). Reported at track start and end, and per-track fractions from the backend.
+
+**`SplitResult`** — one `SplitTrackResult(TrackNumber, Title, OutputPath, Succeeded, Error?, Verified?)` per audio track plus aggregates (`SucceededCount`, `FailedCount`, `Succeeded`, `Failures`). `Verified` is `true` when the track was verified sample-exact, `null` when verification was skipped/not applicable.
+
+**Metadata resolution** (`BuildMetadata`) — cue values always win; missing fields fall back to source-file tags:
+
+| Tag | Resolution order |
+|---|---|
+| Title | cue `TRACK TITLE` → source `title` (only when the source holds a single track) → `Track NN` |
+| Artist | track `PERFORMER` → sheet `PERFORMER` → source `artist` → source `album_artist` |
+| Album | sheet `TITLE` → source `album` |
+| Album artist | sheet `PERFORMER` → source `album_artist` → source `artist` |
+| Genre | `REM GENRE` → source `genre` |
+| Date | `REM DATE` → source `date` |
+| Track | cue track number, formatted `NN/TT` |
+
+### 4.4 Audio backends
+
+**Contract**
+
+```csharp
+public interface IAudioSplitter
+{
+    bool CanHandle(string filePath);   // content-based, must not throw for unrecognized files
+    Task<AudioSourceInfo> ProbeAsync(string filePath, CancellationToken cancellationToken = default);
+    Task<bool> SplitAsync(
+        string sourcePath, string outputPath,
+        TimeSpan start, TimeSpan? end,
+        TrackMetadata metadata,
+        bool verifyIntegrity = true,
+        IProgress<double>? progress = null,
+        CancellationToken cancellationToken = default);
+    // returns true = verified sample-exact, false = verification skipped/not applicable;
+    // a mismatch (or a verification step that cannot run) throws AudioSplitException.
+}
+```
+
+- `AudioSourceInfo`: `FilePath`, `TotalSamples` (frames), `SampleRate`, `Channels`, `BitsPerSample` (0 when n/a), `Codec`, and canonical `Tags`.
+- Backends must never modify the source and must delete partial outputs on failure (best-effort).
+
+**PCM backend** (`PcmAudioSplitter` + `Pcm/`)
+
+- `CanHandle` = `PcmHeaderReader.TryRead` succeeds, i.e. uncompressed WAV (`PCM`, `IEEE_FLOAT`, extensible PCM/float) and AIFF/AIFC (`NONE`, `sowt`). **RF64 and compressed WAV/AIFF are deliberately rejected** so the ffmpeg backend handles them.
+- Splits by copying the exact source bytes of `[startSample, endSample)` (sliced at `BlockAlign` boundaries) behind a freshly built canonical header — no decode/re-encode.
+- Header writing (`PcmFileWriter`): WAV `fmt `/`data` (+ `LIST INFO` tags, odd-byte padding); AIFF `COMM`/`SSND` (80-bit extended sample rate) and AIFC `FVER`/`sowt`; enforces the RIFF/AIFF 4 GiB limits.
+- Tag writing: WAV `LIST INFO` (`INAM`, `IART`, `IPRD`, `ICRD`, `IGNR`, `IPRT`); AIFF/AIFC `ID3 ` chunk (ID3v2.4, UTF-8). Tag reading: the same chunks plus AIFF `NAME`/`AUTH`/`ANNO` and ID3v2.2–2.4.
+- Verification: re-read the written file with `PcmHeaderReader` and compare its PCM payload bytes with the source range via `PcmPayloadComparer` (64 KiB chunks, `ArrayPool` buffers).
+
+**ffmpeg backend** (`FfmpegAudioSplitter`, `FfmpegLocator`, `FfmpegTools`, `Ffmpeg/`)
+
+- Catch-all: `CanHandle` = "the file exists". Probe asks `ffprobe` for a JSON stream description (`codec_name`, `sample_rate`, `channels`, `bits_per_sample`/`bits_per_raw_sample`, `duration`, `format_tags`, `stream_tags`).
+- Codec strategy:
+  - **Re-encode to the same codec** (lossless, sample-accurate): `flac`, `alac`, `wavpack`, `tta`.
+  - **Stream copy** (`-c:a copy`): `mp3`, `mp2`, `mp1`, `aac`, `ac3`, `eac3`, `opus`, `vorbis`, WMA family, `ape`, `mpc`, `dts`, `truehd`, `mlp`, `tak`, `als`, `shorten`. Cuts snap to frame boundaries (±1 frame expected).
+  - Unknown codecs → `AudioSplitException`.
+- Arguments: `-ss <start> -i <source> [-t <duration>] -map 0:a:0 -c:a <codec>`, metadata via `-metadata`, `-progress pipe:1` parsed per line (progress and `out_time*`). Always passes `-nostdin` (a closed stdin makes ffmpeg exit early).
+- `FfmpegLocator.Locate()`: searches the app directory, then `PATH` (current process `PATH` merged with the **user and machine registry `PATH`** so a stale process environment still finds tools installed later). Requires *both* `ffmpeg.exe` and `ffprobe.exe` in the same directory; `null` when missing.
+- `IProcessRunner`/`SystemProcessRunner`: async child-process wrapper, both pipes drained concurrently, per-line stdout callback, whole-tree kill on cancellation with a 5 s drain. `ProcessResult` captures stdout **as text** — never use it for binary data (verification decodes to temp WAV files instead).
+- Verification (lossless re-encodes only): decode the written output **and** the source segment to canonical PCM WAV temp files (`-c:a pcm_s16le -f wav`, Guid-named in `Path.GetTempPath()`, deleted in `finally`), then compare payloads via `PcmHeaderReader` + `PcmPayloadComparer`. Stream-copy codecs return `false` without decoding. Decode errors or mismatches fail the track.
+
+### 4.5 Tag canonicalization — `AudioTags`
+
+Canonical keys: `title`, `artist`, `album`, `album_artist`, `genre`, `date`, `track`, `comment`. `NormalizeKey` strips whitespace/`_`/`-`, lowercases, and maps variants (`author`/`performer`→artist, `year`→date, `albumartist`→album_artist, `tracknumber`→track, `description`→comment). `AddIfMissing` deduplicates with "first wins". Text decoding is UTF-8 with Latin-1 fallback for legacy values.
+
+### 4.6 Recent files — `RecentFiles`
+
+Ordered, de-duplicated list of recently opened cue paths (max 8 by default), persisted one path per line at `%LOCALAPPDATA%\CueSplit\recent.txt`.
+
+- `Add` moves/inserts at the front, keeps the original casing, prunes nonexistent paths, truncates to the max.
+- `Load` skips blank/invalid/duplicate/nonexistent lines and swallows unreadable stores (a broken file never stops the app).
+- `Save` writes UTF-8 without BOM to a `.tmp` file, then `File.Move(overwrite: true)` (atomic-ish), creating the directory if needed.
+
+---
+
+## 5. App design (WinUI 3)
+
+### 5.1 Window structure
+
+`MainWindow` is a single window with a custom `TitleBar` (`ExtendsContentIntoTitleBar` + `SetTitleBar(AppTitleBar)`), a `MicaBackdrop`, and these areas:
+
+1. **Header** — `Open .cue sheet` (accent button, multi-select picker), `Recent` `DropDownButton` (flyout built in code on `Opening`).
+2. **Error banner** — `ErrorBar` `InfoBar` for parse/pre-flight errors (1-based line number for parse failures).
+3. **Empty state** / **Loaded state** (mutually exclusive grids).
+4. **Loaded state**:
+   - Album card: title, performer, track count, source file names.
+   - **Options card**: output folder (read-only box + `Change…`), name template (`NameTemplateBox` + token hint + live `NamePreviewText`), pregap `ComboBox`, `OverwriteCheck`, `VerifyCheck`, `BatchBar` (batch queue banner with `Clear queue`), progress bar, and the `OpenOutputButton`/`Cancel`/`Split` buttons.
+   - **Track list**: `ListView` with a `DataTemplate` (number, title, performer, status, start time).
+5. **Status bar** — `StatusText`.
+
+**State machine (per sheet)**
+
+| State | Trigger |
+|---|---|
+| Empty | no cue loaded |
+| Loaded | successful `LoadSheet` |
+| Splitting | `StartSplitAsync`/`StartBatchSplitAsync` (`SetBusy(true)` disables Open/Browse/template/combo/checkboxes/recent; shows Cancel) |
+| Done / Partial / Failed / Cancelled | split result or exception |
+
+Track statuses: `Queued`, `Starting…`, `Splitting…`, `Done ✓` (verified), `Done` (unverified/skipped), `Failed`, `Cancelled`, `Not written`, `Data track — skipped`.
+
+### 5.2 Inputs & the batch queue
+
+- Opening: file picker (multi-select), drag & drop (multiple `.cue` files, or the first dropped file), command line (`CueSplit.exe a.cue b.cue …`), or the Recent menu. All flow through `OpenCueSheets(paths)`.
+- `OpenCueSheets` loads the first sheet (`LoadSheet`), queues the rest in `_batchQueue`, and shows `BatchBar` ("N more cue sheets are queued — each splits into its own folder next to its cue", with `Clear queue`). A single-cue open clears the queue.
+- `LoadSheet` parses, repopulates the track list, resets per-run UI (only when not busy), updates the name preview, and adds the path to recents.
+- **Batch split** (`StartBatchSplitAsync`): iterates the queue, `LoadSheet`s each cue, splits into that cue's own directory with the shared pregap/template/overwrite/verify settings, reports combined progress (`(sheetIndex + OverallFraction) / sheetCount`) and per-sheet statuses, and summarizes failures. `Open folder` is only offered after single-sheet runs (a batch has many folders).
+
+### 5.3 Name template preview
+
+`UpdateNamePreview` re-runs `SplitPlanner.CreatePlan` with the current sheet + pregap mode + template and shows the first audio track's planned output file name (`NamePreviewText`). It updates on template text changes and pregap selection, and degrades to a note when the plan throws (`ArgumentException`/`InvalidOperationException`). The template box placeholder is `TrackFileNameBuilder.DefaultTemplate`.
+
+### 5.4 Settings persistence
+
+Only the recent list is persisted today, at `%LOCALAPPDATA%\CueSplit\recent.txt` (format in §4.6). Future persisted settings (e.g. the name template) should live in the same folder, e.g. `settings.txt`.
+
+### 5.5 Threading & async model
+
+- All parsing/planning/splitting runs on the thread pool (`Task.Run(() => service.SplitAsync(...))`).
+- `Progress<SplitProgress>` is created on the UI thread, so its callbacks are marshalled back to the UI thread.
+- A single `CancellationTokenSource` (`_splitCts`) cancels the run; the Cancel button disables itself and cancels.
+- `Open folder` uses `Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true })`.
+
+### 5.6 Native AOT constraints (must stay true)
+
+- The track list is populated via `TracksList.Items.Add(...)`, **not** `ItemsSource = ObservableCollection<T>`: CsWinRT's Native AOT support has no `IBindableVector` CCW for managed collections (`E_INVALIDARG`).
+- `MainWindow` must stay partial/XAML-generated: `x:Bind` in the `DataTemplate` and `INotifyPropertyChanged` status updates work under AOT.
+- No reflection-based serialization/deserialization anywhere (the app must keep running under `PublishAot=true`).
+
+### 5.7 Icon
+
+`Assets/cuesplit.ico` (multi-size; source drawing `Assets/cuesplit-icon.png`) is set as `<ApplicationIcon>` (exe icon) and at runtime via `AppWindow.SetIcon`. The runtime lookup tries, in order: `AppContext.BaseDirectory\Assets\cuesplit.ico`, `AppContext.BaseDirectory\cuesplit.ico`, exe-dir variants. This matters because single-file publish extracts bundled content (keeping its relative `Assets\` path) to `%TEMP%\.net\CueSplit\<hash>\`, and `AppContext.BaseDirectory` points at the extraction root. Failure to load the icon is swallowed (cosmetic only).
+
+---
+
+## 6. Key data-flow walkthroughs
+
+### 6.1 Single split
+
+1. `OpenCueSheet(path)` → `LoadSheet`: `CueParser.ParseFile` → track list UI → default output dir (cue's directory) → `UpdateNamePreview` → `AddRecent`.
+2. User edits options → `UpdateNamePreview` recomputes the preview.
+3. `Split` → `StartSplitAsync`: build `SplitOptions` (output dir, pregap, template, overwrite, verify) → `BuildSplitters()` (PCM first, ffmpeg when located) → `Task.Run(service.SplitAsync(...))`.
+4. `SplitService` runs the phases in §4.3; progress updates track statuses and the bar; per-track results become `Done ✓`/`Done`/`Failed`.
+5. On success with ≥1 written track: `OpenOutputButton` appears; the status bar appends "· cuts verified sample-exact" when any track was verified.
+
+### 6.2 Verification (PCM / lossless re-encode)
+
+Write track → (PCM) re-read payload & compare bytes against source range, or (ffmpeg lossless) decode output + source segment to temp WAVs and compare payloads → mismatch throws `AudioSplitException` → track is `Failed`, partial output deleted → UI shows `Failed`.
+
+### 6.3 Batch
+
+`OpenCueSheets([a, b, c])` → queue `[b, c]`, banner shown → `Split` → `StartBatchSplitAsync` iterates `[a, b, c]`: `LoadSheet` + split into each cue's directory, live per-sheet progress/statuses, combined failure summary → queue drained, banner hidden.
+
+---
+
+## 7. Error handling & data-safety model
+
+- **Pre-flight (throws, nothing written):** missing cue/source, malformed cue (`CueParseException` with line number), no backend ("needs ffmpeg"), probe failures, ranges outside the audio, output = input, duplicate outputs, existing outputs (unless overwrite).
+- **Per-track (recorded, run continues):** any exception during a single track's write or verification → `SplitTrackResult(Succeeded: false, Error)`. Cancellation is the only per-track exception that propagates.
+- **Cleanup:** backends delete partial outputs on failure/cancellation (best-effort).
+- **Protected inputs:** the source files and the cue sheet can never be output paths (case-insensitive full-path comparison in `SplitService`; the PCM/ffmpeg backends also refuse `output == source`).
+- **UI degradation:** recent-list I/O, icon loading, and Explorer launch failures are caught and surfaced non-fatally.
+
+---
+
+## 8. Build & packaging
+
+### 8.1 Projects
+
+- `CueSplit.Core` — `net10.0`, `Nullable`, `ImplicitUsings`, `InternalsVisibleTo CueSplit.Core.Tests`. No external packages.
+- `CueSplit` — `net10.0-windows10.0.19041.0`, `RuntimeIdentifier win-x64`, `UseWinUI`, `WindowsPackageType=None` (unpackaged), `WindowsAppSDKSelfContained`, `EnableMsixTooling` (required for `resources.pri` embedding), `<ApplicationIcon>Assets\cuesplit.ico</ApplicationIcon>`. References `Microsoft.WindowsAppSDK.WinUI` + `.DWrite` **instead of the metapackage** (the metapackage drags in ~58 MB of unused AI/ML/Search/Widgets native payload into both publish outputs).
+- `tests/CueSplit.Core.Tests` — xUnit, references Core only.
+
+### 8.2 Publish profiles
+
+| Profile | Command | Output |
+|---|---|---|
+| `SingleFile-win-x64.pubxml` | `dotnet publish src/CueSplit/CueSplit.csproj -p:PublishProfile=SingleFile-win-x64` | one self-contained `CueSplit.exe` (~71 MB). `PublishSingleFile`, `IncludeNativeLibrariesForSelfExtract`, `IncludeAllContentForSelfExtract`, `EnableCompressionInSingleFile`; no PDBs in the folder; native DLLs self-extract to `%TEMP%\.net\CueSplit` at launch. |
+| `NativeAot-win-x64.pubxml` | `dotnet publish src/CueSplit/CueSplit.csproj -p:PublishProfile=NativeAot-win-x64` | a folder: native `CueSplit.exe` (~7.5 MB, imports only OS DLLs) + Windows App SDK DLLs/PRI (~68 MB total). Requires the MSVC linker. `CopyOutputSymbolsToPublishDirectory=false` keeps the ~30 MB native PDB out. A `ZipNativeAotOutput` target (`AfterTargets="Publish"`, `Compress-Archive`) additionally writes `bin\publish\CueSplit-win-x64-nativeaot.zip`. |
+
+### 8.3 Supported platforms / runtime
+
+Windows 10 1809+ / 11, x64. Published binaries are self-contained (no .NET runtime install). ffmpeg is external and required only for non-PCM sources.
+
+---
+
+## 9. Testing strategy
+
+- **Unit tests** (`tests/CueSplit.Core.Tests`, 306 tests, 0 warnings): per-component classes — `CueParserTests` (encodings, quoting, multi-`FILE`, `INDEX 00/01`, duplicates/backwards/invalid times), `CueTimeTests`, `SplitPlannerTests` (all pregap modes, collisions, extensions), `TrackFileNameBuilderTests` (tokens, sanitization, reserved names, length cap), `SplitServiceTests` (fake splitter: happy path, metadata, progress, per-track failures, cancellation, pre-flight errors, verification flags), `PcmAudioSplitterTests` (WAV PCM/float/extensible, AIFF/AIFC, odd padding, tags, verification), `FfmpegAudioSplitterTests` (argument construction, progress parsing, codec strategy, error handling, verification logic), `FfmpegLocatorTests`, `RecentFilesTests`.
+- **Integration tests** (`FfmpegIntegrationTests`): real ffmpeg end-to-end through `SplitService` (FLAC sample-exact + verify, MP3 stream copy, mismatch detection). Every test returns immediately when `FfmpegLocator.Locate()` is `null`, so the suite stays green on machines without ffmpeg.
+- **UI smoke suite** (`tests/UiSmoke/run-ui-smoke.ps1`): PowerShell UI Automation driving the real app (`System.Windows.Automation`, elements located by `AutomationId`). Scenarios: single cue (default output folder = cue dir, template + preview, `Done ✓` statuses, Open folder, recents across restart, clear recents), all three pregap modes with exact duration checks (RIFF-chunk parsing — app-written WAVs have a `LIST INFO` chunk before `data`), multi-`FILE` sheets, batch splitting (banner, per-cue outputs, completion status), FLAC verified vs MP3 unverified. The script backs up/restores `%LOCALAPPDATA%\CueSplit\recent.txt` and deletes its temp work dir.
+  - Gotcha: the `.ps1` must stay **UTF-8 with BOM** — Windows PowerShell 5.1 otherwise misreads the non-ASCII `✓`/`—` characters.
+- The smoke suite should be run against each publish target after packaging changes (Debug for fast iteration, then single-file and Native AOT).
+
+---
+
+## 10. Known limitations & deliberate tradeoffs
+
+- **Frame formats** (MP3, AAC, Opus, …) are stream-copied: cuts land on frame boundaries, so tracks can be up to ~1 frame (≈ 26 ms) long/short. They are *not* integrity-verified (`Done` without `✓`).
+- **WAV RIFF INFO cannot store album artist**; AIFF and ffmpeg-written formats can.
+- **4 GiB limit** on RIFF/WAVE and AIFF outputs; RF64 is routed to ffmpeg.
+- **PREGAP/POSTGAP commands are parsed but not applied** (they describe silence absent from the source; only `INDEX 00` audio is split by pregap mode).
+- **Batch output folders are fixed**: each queued sheet writes next to its own cue; a per-sheet override does not exist yet.
+- **Recent list prunes missing files** on load/add — a temporarily unplugged drive drops its entries.
+- **Track numbers 1–99**, `INDEX` 0–99, times in whole CD frames (1/75 s).
+- **Verification adds work**: PCM verification re-reads the output; lossless ffmpeg verification runs two extra decode passes. Users can uncheck "Verify sample-exact cuts".
+
+---
+
+## 11. Extension points (how to change this safely)
+
+- **New audio backend**: implement `IAudioSplitter`, add it to `BuildSplitters()` in `MainWindow` (and to `SplitServiceTests` fixtures). Keep `CanHandle` cheap and content-based; keep "source never modified" and partial-output cleanup.
+- **New compressed codec**: add to `ReencodeCodecs` (lossless, sample-accurate) or `CopyCodecs` (frame-oriented) in `FfmpegAudioSplitter`; extend `SplitPlanner.MapFileType` if the cue `FILE` type should map to an extension.
+- **New name-template token**: extend `TryExpandToken` in `TrackFileNameBuilder`; keep unknown tokens literal and sanitization last. Update the hint text in `MainWindow` and tests.
+- **New persisted setting** (e.g. name template, output dir, overwrite): add a store next to `RecentFiles` in `%LOCALAPPDATA%\CueSplit`; follow the same robust-load/atomic-save pattern; add a checkbox/field in the options card, wire it into `SplitOptions` at `StartSplitAsync`/`StartBatchSplitAsync`.
+- **Batch improvements**: per-sheet output override, a queued-sheets list, per-sheet failure retry. The queue model (`_batchQueue` + `UpdateBatchBanner` + `StartBatchSplitAsync`) is the place to extend.
+- **Verification for frame formats**: compare durations/lengths within the known ±1-frame tolerance (currently skipped entirely).
+- **New UI automation coverage**: add a scenario function to `tests/UiSmoke/run-ui-smoke.ps1`; new interactive controls must have stable `AutomationId`s (`x:Name` is enough for most WinUI controls).
+
+## 12. Appendix — stable identifiers
+
+**Automation IDs** (used by the smoke suite): `OpenButton`, `RecentButton` (+ flyout items `RecentItem{i}`, `RecentClearItem`), `ErrorBar`, `AlbumTitleText`, `OutputFolderBox`, `BrowseButton`, `NameTemplateBox`, `NameTemplateHint`, `NamePreviewText`, `PregapCombo`, `OverwriteCheck`, `VerifyCheck`, `BatchBar`, `BatchText`, `BatchClearButton`, `OpenOutputButton`, `CancelButton`, `SplitButton`, `SplitProgressBar`, `TracksList`, `StatusText`, `AppTitleBar`.
+
+**Canonical tag keys**: `title`, `artist`, `album`, `album_artist`, `genre`, `date`, `track`, `comment`.

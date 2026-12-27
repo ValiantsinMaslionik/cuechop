@@ -40,6 +40,8 @@ dotnet test CueSplit.slnx    # unit + integration tests (real ffmpeg tests skip 
 dotnet run --project src/CueSplit
 ```
 
+Design and architecture are documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — read it before making structural changes.
+
 Layout:
 
 - `src/CueSplit.Core/` — platform-neutral library: cue parsing, split planning/naming, `SplitService` orchestration, PCM and ffmpeg audio backends, `RecentFiles`.
