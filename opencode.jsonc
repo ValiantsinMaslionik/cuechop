@@ -4,6 +4,22 @@
   // Pin a model for this project instead of inheriting your global one, e.g.:
   // "model": "opencode/deepseek-v4.1-flash-free",
 
+  // dotnet-agent-kit (OpenCode compatibility shim): consolidated .NET 10/C# 14 rules
+  // and the agent/skill catalog as instructions, plus the Roslyn code-navigation
+  // MCP server. Skills, agents, and guard hooks are Claude Code-only features.
+  // Repo: https://github.com/codewithmukesh/dotnet-agent-kit (cloned at D:\work\projects)
+  "instructions": [
+    "D:/work/projects/dotnet-agent-kit/.opencode/AGENTS.md",
+    "D:/work/projects/dotnet-agent-kit/.cursor/rules/dotnet-rules.md"
+  ],
+  "mcp": {
+    "cwm-roslyn-navigator": {
+      "type": "local",
+      "command": ["dotnet", "dnx", "CWM.RoslynNavigator@0.15.0", "--yes"],
+      "enabled": true
+    }
+  },
+
   // Format files after OpenCode writes or edits them.
   "formatter": true,
 }
