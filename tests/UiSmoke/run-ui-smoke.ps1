@@ -434,6 +434,15 @@ FILE "disc2.wav" WAVE
     try {
         $split = Find-ById $proc.Id 'SplitButton' 60
         $null = Wait-Until { $split.Current.IsEnabled } 30 'Split enabled'
+
+        # Each track row shows its own source file name (from its FILE directive).
+        $texts = Get-Texts $proc.Id
+        $d1 = @($texts | Where-Object { $_ -eq 'disc1.wav' }).Count
+        $d2 = @($texts | Where-Object { $_ -eq 'disc2.wav' }).Count
+        if ($d1 -ne 2) { throw "Expected 2 'disc1.wav' track rows, got $d1" }
+        if ($d2 -ne 2) { throw "Expected 2 'disc2.wav' track rows, got $d2" }
+        Write-Output "PASS per-track source file column (disc1.wav x2, disc2.wav x2)"
+
         Invoke-Element $split
         Wait-SplitDone $proc.Id 4 $root '0*.wav'
         Wait-Statuses $proc.Id 'Done ✓' 4

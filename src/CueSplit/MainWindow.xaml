@@ -327,6 +327,7 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
 
                                 <TextBlock Text="{x:Bind Number}"
@@ -347,13 +348,21 @@
                                 </StackPanel>
 
                                 <TextBlock Grid.Column="2"
+                                           Text="{x:Bind SourceFile}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           FontSize="13"
+                                           MaxWidth="220"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center" />
+
+                                <TextBlock Grid.Column="3"
                                            Text="{x:Bind Status, Mode=OneWay}"
                                            Visibility="{x:Bind StatusVisibility, Mode=OneWay}"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                            FontSize="13"
                                            VerticalAlignment="Center" />
 
-                                <TextBlock Grid.Column="3"
+                                <TextBlock Grid.Column="4"
                                            Text="{x:Bind Start}"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                            FontFamily="Consolas"

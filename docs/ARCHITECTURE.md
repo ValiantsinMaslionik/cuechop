@@ -237,7 +237,7 @@ Ordered, de-duplicated list of recently opened cue paths (max 8 by default), per
 4. **Loaded state**:
    - Album card: title, performer, track count, source file names.
    - **Options card**: output folder (read-only box + `Change…`), name template (`NameTemplateBox` + token hint + live `NamePreviewText`), pregap `ComboBox`, `OverwriteCheck`, `VerifyCheck`, `BatchBar` (batch queue banner with `Clear queue`), progress bar, and the `OpenOutputButton`/`Cancel`/`Split` buttons.
-   - **Track list**: `ListView` with a `DataTemplate` (number, title, performer, status, start time).
+   - **Track list**: `ListView` with a `DataTemplate` (number, title, performer, source file, status, start time).
 5. **Status bar** — `StatusText`.
 
 **State machine (per sheet)**
