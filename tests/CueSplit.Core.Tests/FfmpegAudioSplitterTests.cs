@@ -784,6 +784,65 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
     }
 
     [Fact]
+    public async Task SplitAsync_Verification_ReportsVerifyingStage()
+    {
+        string source = CreateSource();
+        string output = OutputPath();
+        byte[] payload = BuildPattern(44100 * 4, seed: 9);
+        List<string> tempPaths = [];
+        var progress = new RecordingProgress();
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
+            .Respond(request =>
+            {
+                File.WriteAllBytes(output, [0x01]);
+                return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+            })
+            .Respond(request => DecodeResponse(request, tempPaths, payload))
+            .Respond(request => DecodeResponse(request, tempPaths, payload));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner);
+
+        bool verified = await splitter.SplitAsync(
+            source,
+            output,
+            TimeSpan.Zero,
+            TimeSpan.FromSeconds(1),
+            CreateMetadata(),
+            progress: progress);
+
+        Assert.True(verified);
+        Assert.Equal(TrackProgressStage.Splitting, progress.Reports[0].Stage);
+        Assert.Contains(progress.Reports, r => r.Stage == TrackProgressStage.Splitting && r.Fraction == 1d);
+        TrackProgress verifying = Assert.Single(progress.Reports, r => r.Stage == TrackProgressStage.Verifying);
+        Assert.Equal(0d, verifying.Fraction);
+    }
+
+    [Fact]
+    public async Task SplitAsync_StreamCopy_DoesNotReportVerifyingStage()
+    {
+        string source = CreateSource("album.mp3");
+        string output = OutputPath("track.mp3");
+        var progress = new RecordingProgress();
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("mp3"), string.Empty))
+            .Respond(new ProcessResult(0, string.Empty, string.Empty), "progress=end");
+        FfmpegAudioSplitter splitter = CreateSplitter(runner);
+
+        bool verified = await splitter.SplitAsync(
+            source,
+            output,
+            TimeSpan.Zero,
+            TimeSpan.FromSeconds(1),
+            CreateMetadata(),
+            verifyIntegrity: true,
+            progress: progress);
+
+        Assert.False(verified);
+        Assert.DoesNotContain(progress.Reports, r => r.Stage == TrackProgressStage.Verifying);
+        Assert.Equal(TrackProgressStage.Splitting, progress.Reports[^1].Stage);
+    }
+
+    [Fact]
     public async Task SplitAsync_FlacVerification_MismatchedDecodes_ThrowsAndDeletesOutput()
     {
         string source = CreateSource();
@@ -1054,11 +1113,17 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         }
     }
 
-    private sealed class RecordingProgress : IProgress<double>
+    private sealed class RecordingProgress : IProgress<TrackProgress>
     {
+        public List<TrackProgress> Reports { get; } = [];
+
         public List<double> Values { get; } = [];
 
-        public void Report(double value) => Values.Add(value);
+        public void Report(TrackProgress value)
+        {
+            Reports.Add(value);
+            Values.Add(value.Fraction);
+        }
     }
 
     private sealed class TempWorkspace : IDisposable

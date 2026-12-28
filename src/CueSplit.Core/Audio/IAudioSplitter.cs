@@ -19,7 +19,8 @@ public interface IAudioSplitter
     /// Writes the range [<paramref name="start"/>, <paramref name="end"/>) of <paramref name="sourcePath"/>
     /// to <paramref name="outputPath"/>, preserving the source container and codec.
     /// A <see langword="null"/> <paramref name="end"/> (or one past the end of the audio) means "to end of file".
-    /// <paramref name="progress"/> receives values from 0 to 1 for this track.
+    /// <paramref name="progress"/> receives the stage and a fraction from 0 to 1 for this track;
+    /// when verification runs, the backend reports <see cref="TrackProgressStage.Verifying"/> as it starts.
     /// When <paramref name="verifyIntegrity"/> is <see langword="true"/> and the backend can verify the
     /// written file sample-exactly, a mismatch (or a verification step that cannot complete) throws
     /// <see cref="AudioSplitException"/>.
@@ -35,6 +36,6 @@ public interface IAudioSplitter
         TimeSpan? end,
         TrackMetadata metadata,
         bool verifyIntegrity = true,
-        IProgress<double>? progress = null,
+        IProgress<TrackProgress>? progress = null,
         CancellationToken cancellationToken = default);
 }

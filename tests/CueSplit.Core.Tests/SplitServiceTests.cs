@@ -184,6 +184,30 @@ public class SplitServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task SplitAsync_VerifyingStage_IsForwardedAtCompletedTrackFraction()
+    {
+        string cuePath = CreateCue("album.cue", ThreeTrackCue);
+        CreateSource("album.wav");
+
+        FakeSplitter splitter = new(TimeSpan.FromSeconds(400)) { ReportVerifying = true };
+        RecordingProgress<SplitProgress> progress = new();
+
+        await new SplitService([splitter]).SplitAsync(cuePath, new SplitOptions(Path.Combine(_root, "out")), progress);
+
+        List<SplitProgress> verifying = progress.Reports.Where(p => p.Stage == TrackProgressStage.Verifying).ToList();
+        Assert.Equal(3, verifying.Count);
+        Assert.All(verifying, p =>
+        {
+            Assert.Equal(1, p.TrackFraction);
+            Assert.Equal((p.CompletedTracks + 1d) / p.TotalTracks, p.OverallFraction, precision: 9);
+        });
+        for (int i = 1; i < progress.Reports.Count; i++)
+        {
+            Assert.True(progress.Reports[i].OverallFraction >= progress.Reports[i - 1].OverallFraction);
+        }
+    }
+
+    [Fact]
     public async Task SplitAsync_PreCancelled_ThrowsWithoutWriting()
     {
         string cuePath = CreateCue("album.cue", ThreeTrackCue);
@@ -825,6 +849,9 @@ public class SplitServiceTests : IDisposable
         /// <summary>Value returned by <see cref="SplitAsync"/>; <see langword="null"/> mirrors <c>verifyIntegrity</c>.</summary>
         public bool? VerifyResult { get; init; }
 
+        /// <summary>When set, reports the verifying stage after the split fraction reaches 0.75.</summary>
+        public bool ReportVerifying { get; init; }
+
         public List<string> ProbedPaths { get; } = [];
 
         public List<SplitCall> Calls { get; } = [];
@@ -857,7 +884,7 @@ public class SplitServiceTests : IDisposable
             TimeSpan? end,
             TrackMetadata metadata,
             bool verifyIntegrity = true,
-            IProgress<double>? progress = null,
+            IProgress<TrackProgress>? progress = null,
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -866,7 +893,7 @@ public class SplitServiceTests : IDisposable
             void Report(double value)
             {
                 values.Add(value);
-                progress?.Report(value);
+                progress?.Report(new TrackProgress(TrackProgressStage.Splitting, value));
             }
 
             SplitCall call = new(sourcePath, outputPath, start, end, metadata, verifyIntegrity, values);
@@ -875,6 +902,11 @@ public class SplitServiceTests : IDisposable
             Report(0.25);
             Report(0.5);
             Report(0.75);
+            if (ReportVerifying)
+            {
+                progress?.Report(new TrackProgress(TrackProgressStage.Verifying, 0));
+            }
+
             OnSplit?.Invoke(call);
 
             Exception? failure = FailOnTrack?.Invoke(metadata.TrackNumber);

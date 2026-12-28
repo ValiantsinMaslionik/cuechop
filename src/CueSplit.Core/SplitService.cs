@@ -90,7 +90,7 @@ public sealed class SplitService
             {
                 throw new AudioSplitException(
                     $"No splitter is available for \"{file.Name}\". PCM WAV/AIFF files are split natively; other formats need ffmpeg — " +
-                    "install it and make sure ffmpeg.exe and ffprobe.exe are on PATH or beside cuesplit.");
+                    "install it and make sure ffmpeg.exe and ffprobe.exe are on PATH or beside CueSplit.");
             }
 
             AudioSourceInfo info = await splitter.ProbeAsync(sourcePath, cancellationToken).ConfigureAwait(false);
@@ -180,7 +180,7 @@ public sealed class SplitService
 
             try
             {
-                IProgress<double> trackProgress = new TrackProgressForwarder(i, tracks.Count, track, progress);
+                IProgress<TrackProgress> trackProgress = new TrackProgressForwarder(i, tracks.Count, track, progress);
                 bool verified = await splitter
                     .SplitAsync(sourcePath, outputPath, track.Start, track.End, metadata, options.VerifyIntegrity, trackProgress, cancellationToken)
                     .ConfigureAwait(false);
@@ -271,9 +271,14 @@ public sealed class SplitService
         int completedTracks,
         int totalTracks,
         PlannedTrack track,
-        IProgress<SplitProgress>? target) : IProgress<double>
+        IProgress<SplitProgress>? target) : IProgress<TrackProgress>
     {
-        public void Report(double value) =>
-            target?.Report(new SplitProgress(completedTracks, totalTracks, track, Math.Clamp(value, 0, 1)));
+        public void Report(TrackProgress value) =>
+            target?.Report(new SplitProgress(
+                completedTracks,
+                totalTracks,
+                track,
+                value.Stage == TrackProgressStage.Verifying ? 1 : Math.Clamp(value.Fraction, 0, 1),
+                value.Stage));
     }
 }

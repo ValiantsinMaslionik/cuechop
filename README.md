@@ -7,7 +7,7 @@ cuesplit is a free, open-source cue sheet splitter for Windows 10 and 11. It rea
 
 - **No quality loss.** Every track is cut straight from the original audio — nothing is re-encoded or transcoded, so the sound is identical to the source. Lossless cuts (WAV, AIFF, FLAC, ALAC, WavPack, TTA) are even verified sample-perfect after writing.
 - **Ready for your music player.** Tracks are named neatly and tagged with title, artist, album, genre, date, and track number, taken from the cue sheet (and the audio file's own tags when the sheet is silent).
-- **Works the way you like.** Gaps between songs can stay with the previous track, move to the next, or be dropped. You can also rename tracks with your own pattern, handle multi-disc albums, and split several albums in one go.
+- **Works the way you like.** Gap audio between songs is dropped so each track starts at its `INDEX 01`. You can also rename tracks with your own pattern, handle multi-disc albums, and split several albums in one go.
 - **Simple and private.** A small desktop app for Windows: drop a cue sheet on the window, press Split, done. No accounts, no internet connection, no bundled dependencies.
 
 ## Download
