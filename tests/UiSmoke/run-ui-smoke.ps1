@@ -13,8 +13,8 @@
     Scenarios:
         1. Single cue: default output folder is the cue's own directory, custom name template with
            live preview, per-track "Done ✓" verification statuses, and Open folder button.
-        2. Pregap modes: the same cue split in all three pregap modes, checking the exact output
-           durations (sample-accurate PCM).
+        2. Pregap handling: the pregap selector is gone and pregap audio is always removed,
+           checking the exact output durations (sample-accurate PCM).
         3. Multi-FILE cue: one cue sheet referencing two source files, both split correctly.
         4. Batch: several cue paths opened at once (command line) and split in one go.
         5. ffmpeg formats (when available): FLAC re-encode verified sample-exact, MP3 stream copy
@@ -124,25 +124,6 @@ function Set-ElementText($el, [string]$text) {
 function Get-ElementValue($el) {
     $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
     return $vp.Current.Value
-}
-
-function Select-ComboItem($combo, [string]$name) {
-    $procId = $combo.Current.ProcessId
-    $expand = $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
-    $expand.Expand()
-    Start-Sleep -Milliseconds 400
-    $cond = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
-    foreach ($w in Get-AppWindows $procId) {
-        $items = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-        for ($i = 0; $i -lt $items.Count; $i++) {
-            if ($items.Item($i).Current.Name -eq $name) {
-                $items.Item($i).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-                Start-Sleep -Milliseconds 300
-                return
-            }
-        }
-    }
-    throw "ComboBox item '$name' not found"
 }
 
 function Start-App([string[]]$Arguments) {
@@ -397,9 +378,9 @@ FILE "album.wav" WAVE
     }
 }
 
-# ---------- scenario 2: pregap modes ----------
+# ---------- scenario 2: pregap handling ----------
 
-function Scenario-PregapModes([string]$root) {
+function Scenario-PregapRemoved([string]$root) {
     New-Item -ItemType Directory $root | Out-Null
     New-ToneWav (Join-Path $root 'pregap.wav') @(
         @{ Duration = 1.0; Frequency = 440; Amplitude = 0.5 },
@@ -418,30 +399,24 @@ FILE "pregap.wav" WAVE
     INDEX 01 00:01:30
 '@ | Set-Content -Encoding utf8 $cue
 
-    Write-Output "--- Scenario 2: pregap modes ---"
-    $cases = @(
-        @{ Name = 'Keep with previous track (gapless)'; D1 = 1.4; D2 = 1.0 },
-        @{ Name = 'Include at start of next track'; D1 = 1.0; D2 = 1.4 },
-        @{ Name = 'Remove pregap audio'; D1 = 1.0; D2 = 1.0 })
-
-    foreach ($case in $cases) {
-        $proc = Start-App @("`"$cue`"")
-        try {
-            $split = Find-ById $proc.Id 'SplitButton' 60
-            $null = Wait-Until { $split.Current.IsEnabled } 30 'Split enabled'
-            $combo = Find-ById $proc.Id 'PregapCombo' 10
-            Select-ComboItem $combo $case.Name
-            Invoke-Element $split
-            Wait-SplitDone $proc.Id 2 $root '0*.wav'
-            Wait-Statuses $proc.Id 'Done ✓' 2
-            $d1 = Assert-Duration (Join-Path $root '01 - First.wav') $case.D1
-            $d2 = Assert-Duration (Join-Path $root '02 - Second.wav') $case.D2
-            Write-Output "PASS pregap '$($case.Name)': track durations ${d1}s / ${d2}s"
+    Write-Output "--- Scenario 2: pregap handling ---"
+    $proc = Start-App @("`"$cue`"")
+    try {
+        $split = Find-ById $proc.Id 'SplitButton' 60
+        $null = Wait-Until { $split.Current.IsEnabled } 30 'Split enabled'
+        if (Find-ByIdOrNull $proc.Id 'PregapCombo') {
+            throw "PregapCombo should be removed from the UI"
         }
-        finally {
-            Stop-App $proc
-        }
-        Get-ChildItem $root -Filter '0*.wav' | Remove-Item -Force
+        Write-Output "PASS pregap selector removed from the UI"
+        Invoke-Element $split
+        Wait-SplitDone $proc.Id 2 $root '0*.wav'
+        Wait-Statuses $proc.Id 'Done ✓' 2
+        $d1 = Assert-Duration (Join-Path $root '01 - First.wav') 1.0
+        $d2 = Assert-Duration (Join-Path $root '02 - Second.wav') 1.0
+        Write-Output "PASS pregap audio removed by default: track durations ${d1}s / ${d2}s"
+    }
+    finally {
+        Stop-App $proc
     }
 }
 
@@ -653,7 +628,7 @@ try {
     Write-Output "Work dir: $WorkDir"
 
     Scenario-SingleCue (Join-Path $WorkDir 'single')
-    Scenario-PregapModes (Join-Path $WorkDir 'pregap')
+    Scenario-PregapRemoved (Join-Path $WorkDir 'pregap')
     Scenario-MultiFile (Join-Path $WorkDir 'multifile')
     Scenario-Batch (Join-Path $WorkDir 'batch')
     Scenario-FfmpegFormats (Join-Path $WorkDir 'ffmpeg')

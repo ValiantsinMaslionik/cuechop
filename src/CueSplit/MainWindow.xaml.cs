@@ -264,16 +264,7 @@ public sealed partial class MainWindow : Window
         AppTitleBar.Title = Title;
     }
 
-    private void PregapCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => ApplyNameTemplate();
-
     private void ApplyTemplateButton_Click(object sender, RoutedEventArgs e) => ApplyNameTemplate(showError: true);
-
-    private PregapHandling SelectedPregap => PregapCombo.SelectedIndex switch
-    {
-        1 => PregapHandling.PrependToNextTrack,
-        2 => PregapHandling.RemoveGaps,
-        _ => PregapHandling.AppendToPreviousTrack,
-    };
 
     private string? SelectedNameTemplate =>
         string.IsNullOrWhiteSpace(NameTemplateBox.Text) ? null : NameTemplateBox.Text.Trim();
@@ -287,7 +278,7 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            SplitPlan plan = SplitPlanner.CreatePlan(_sheet, SelectedPregap, SelectedNameTemplate);
+            SplitPlan plan = SplitPlanner.CreatePlan(_sheet, PregapHandling.RemoveGaps, SelectedNameTemplate);
             for (int i = 0; i < _tracks.Count && i < plan.Tracks.Count; i++)
             {
                 _tracks[i].FileName = plan.Tracks[i].OutputFileName;
@@ -422,7 +413,7 @@ public sealed partial class MainWindow : Window
 
         SplitOptions options = new(
             OutputDirectory: _outputDirectory,
-            Pregap: SelectedPregap,
+            Pregap: PregapHandling.RemoveGaps,
             NameTemplate: SelectedNameTemplate,
             OverwriteExisting: OverwriteCheck.IsChecked == true,
             VerifyIntegrity: VerifyCheck.IsChecked == true);
@@ -577,7 +568,7 @@ public sealed partial class MainWindow : Window
                 string cueDirectory = Path.GetDirectoryName(Path.GetFullPath(cuePath)) ?? Environment.CurrentDirectory;
                 SplitOptions options = new(
                     OutputDirectory: cueDirectory,
-                    Pregap: SelectedPregap,
+                    Pregap: PregapHandling.RemoveGaps,
                     NameTemplate: SelectedNameTemplate,
                     OverwriteExisting: OverwriteCheck.IsChecked == true,
                     VerifyIntegrity: VerifyCheck.IsChecked == true);
@@ -720,7 +711,6 @@ public sealed partial class MainWindow : Window
         NameTemplateBox.IsEnabled = !busy;
         ApplyTemplateButton.IsEnabled = !busy;
         SplitButton.IsEnabled = !busy;
-        PregapCombo.IsEnabled = !busy;
         OverwriteCheck.IsEnabled = !busy;
         VerifyCheck.IsEnabled = !busy;
         OpenOutputButton.IsEnabled = !busy;

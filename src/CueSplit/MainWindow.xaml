@@ -234,18 +234,6 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
 
-                        <TextBlock Text="Pregap (INDEX 00)"
-                                   VerticalAlignment="Center"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <ComboBox x:Name="PregapCombo"
-                                  Grid.Column="1"
-                                  HorizontalAlignment="Stretch"
-                                  SelectedIndex="0"
-                                  SelectionChanged="PregapCombo_SelectionChanged">
-                            <ComboBoxItem Content="Keep with previous track (gapless)" />
-                            <ComboBoxItem Content="Include at start of next track" />
-                            <ComboBoxItem Content="Remove pregap audio" />
-                        </ComboBox>
                         <CheckBox x:Name="OverwriteCheck"
                                   Grid.Column="2"
                                   Content="Overwrite existing files"
