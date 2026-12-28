@@ -64,7 +64,8 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
         "-v", "error",
         "-select_streams", "a:0",
         "-show_entries",
-        "stream=codec_name,sample_rate,channels,bits_per_sample,bits_per_raw_sample,duration_ts,duration,time_base:format=duration:format_tags:stream_tags",
+        "stream=codec_name,sample_rate,channels,bits_per_sample,bits_per_raw_sample,duration_ts,duration,time_base,extradata:format=duration:format_tags:stream_tags",
+        "-show_data",
         "-of", "json",
     ];
 
@@ -182,9 +183,11 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
             int bitsPerSample = GetPositiveInt(stream, "bits_per_raw_sample")
                 ?? GetPositiveInt(stream, "bits_per_sample")
                 ?? 0;
+            int apeCompressionLevel = 0;
             if (string.Equals(codec, ApeCodec, StringComparison.OrdinalIgnoreCase))
             {
                 EnsureApeBitDepthKnown(fullPath, bitsPerSample);
+                apeCompressionLevel = ApeExtradata.ParseCompressionLevel(GetString(stream, "extradata"));
             }
 
             double durationSeconds = GetDurationSeconds(root, stream);
@@ -207,6 +210,7 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
                 codec)
             {
                 Tags = ReadTags(root, stream),
+                ApeCompressionLevel = apeCompressionLevel,
             };
         }
     }
@@ -285,6 +289,7 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
                     end,
                     metadata,
                     source.BitsPerSample,
+                    source.ApeCompressionLevel,
                     verifyIntegrity,
                     progress,
                     cancellationToken)
@@ -412,6 +417,7 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
         TimeSpan? end,
         TrackMetadata metadata,
         int bitsPerSample,
+        int compressionLevel,
         bool verifyIntegrity,
         IProgress<TrackProgress>? progress,
         CancellationToken cancellationToken)
@@ -431,7 +437,6 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
                     cancellationToken)
                 .ConfigureAwait(false);
 
-            int compressionLevel = ApeHeader.ReadCompressionLevel(sourceFullPath);
             List<string> macArguments = [tempWavPath, stagedOutputPath, string.Create(CultureInfo.InvariantCulture, $"-c{compressionLevel}")];
             ProcessResult macResult;
             try

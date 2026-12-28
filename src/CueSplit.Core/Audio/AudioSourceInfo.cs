@@ -22,6 +22,8 @@ public sealed record AudioSourceInfo(
     /// </summary>
     public IReadOnlyDictionary<string, string> Tags { get; init; } = EmptyTags;
 
+    internal int ApeCompressionLevel { get; init; }
+
     private static readonly IReadOnlyDictionary<string, string> EmptyTags =
         new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));

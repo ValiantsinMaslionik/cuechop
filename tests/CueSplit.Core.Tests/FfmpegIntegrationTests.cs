@@ -166,7 +166,7 @@ public sealed class FfmpegIntegrationTests : IDisposable
         string sourceApe = Path.Combine(cyrillicDir, "Звёзды нас ждут.ape");
         GenerateToneWav(tools, sourceWav);
         RunMac(macPath, sourceWav, sourceApe, "-c4000");
-        int sourceLevel = ApeHeader.ReadCompressionLevel(sourceApe);
+        int sourceLevel = await ProbeApeCompressionLevelAsync(tools, macPath, sourceApe);
         Assert.Equal(4000, sourceLevel);
         byte[] sourceHash = SHA256.HashData(await File.ReadAllBytesAsync(sourceApe));
         byte[] decodedSource = DecodeToPcm(tools, sourceApe);
@@ -196,7 +196,10 @@ public sealed class FfmpegIntegrationTests : IDisposable
         string second = Path.Combine(outDir, "02 - Звёзды нас ждут.ape");
         Assert.Equal(new[] { first, second }, result.Tracks.Select(t => t.OutputPath));
         Assert.All(result.Tracks, track => Assert.True(track.Verified));
-        Assert.All(result.Tracks, track => Assert.Equal(sourceLevel, ApeHeader.ReadCompressionLevel(track.OutputPath)));
+        foreach (SplitTrackResult track in result.Tracks)
+        {
+            Assert.Equal(sourceLevel, await ProbeApeCompressionLevelAsync(tools, macPath, track.OutputPath));
+        }
 
         Assert.Equal("ape", ProbeFormat(tools, first)["format_name"].GetString());
         Assert.Equal("ape", ProbeFormat(tools, second)["format_name"].GetString());
@@ -246,7 +249,7 @@ public sealed class FfmpegIntegrationTests : IDisposable
             "-ar", "48000", "-ac", "2", "-c:a", "pcm_s24le",
             sourceWav);
         RunMac(macPath, sourceWav, sourceApe, "-c3000");
-        Assert.Equal(3000, ApeHeader.ReadCompressionLevel(sourceApe));
+        Assert.Equal(3000, await ProbeApeCompressionLevelAsync(tools, macPath, sourceApe));
         byte[] decodedSource = DecodeToPcm24(tools, sourceApe);
 
         string cuePath = WriteCue(
@@ -277,7 +280,7 @@ public sealed class FfmpegIntegrationTests : IDisposable
             Dictionary<string, JsonElement> format = ProbeFormat(tools, output);
             Assert.Equal("ape", format["format_name"].GetString());
             Assert.Equal(24d, GetNumber(format["stream_bits_per_raw_sample"]));
-            Assert.Equal(3000, ApeHeader.ReadCompressionLevel(output));
+            Assert.Equal(3000, await ProbeApeCompressionLevelAsync(tools, macPath, output));
             VerifyMac(macPath, output);
         }
     }
@@ -520,6 +523,12 @@ public sealed class FfmpegIntegrationTests : IDisposable
         string path = Path.Combine(_root, fileName);
         File.WriteAllText(path, content.Replace("\r\n", "\n"), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         return path;
+    }
+
+    private static async Task<int> ProbeApeCompressionLevelAsync(FfmpegTools tools, string macPath, string path)
+    {
+        AudioSourceInfo info = await new FfmpegAudioSplitter(tools, new SystemProcessRunner(), macPath).ProbeAsync(path);
+        return info.ApeCompressionLevel;
     }
 
     private static void RunMac(string macPath, string inputPath, string outputPath, string mode = "-c2000")

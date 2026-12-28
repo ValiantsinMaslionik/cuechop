@@ -77,7 +77,8 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             "-v", "error",
             "-select_streams", "a:0",
             "-show_entries",
-            "stream=codec_name,sample_rate,channels,bits_per_sample,bits_per_raw_sample,duration_ts,duration,time_base:format=duration:format_tags:stream_tags",
+            "stream=codec_name,sample_rate,channels,bits_per_sample,bits_per_raw_sample,duration_ts,duration,time_base,extradata:format=duration:format_tags:stream_tags",
+            "-show_data",
             "-of", "json",
             Path.GetFullPath(source),
         ];
@@ -513,7 +514,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             })
             .Respond(request =>
             {
-                File.WriteAllBytes(request.Arguments[1], ApeHeaderBytes());
+                File.WriteAllBytes(request.Arguments[1], FakeApeFileBytes());
                 return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
             });
         FfmpegAudioSplitter splitter = CreateSplitter(runner, MacPath);
@@ -587,12 +588,12 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         string source = CreateApeSource("album.ape", compressionLevel: 4000);
         string output = OutputPath("track.ape");
         var runner = new FakeProcessRunner()
-            .Respond(new ProcessResult(0, ProbeJson("ape", bitsPerRawSample: 16), string.Empty))
+            .Respond(new ProcessResult(0, ProbeJson("ape", bitsPerRawSample: 16, compressionLevel: 4000), string.Empty))
             .Respond(new ProcessResult(0, string.Empty, string.Empty))
             .Respond(request =>
             {
                 int level = int.Parse(request.Arguments[^1][2..], System.Globalization.CultureInfo.InvariantCulture);
-                File.WriteAllBytes(request.Arguments[1], ApeHeaderBytes(level));
+                File.WriteAllBytes(request.Arguments[1], FakeApeFileBytes(level));
                 return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
             });
         FfmpegAudioSplitter splitter = CreateSplitter(runner, MacPath);
@@ -604,7 +605,6 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         AssertStagedOutput(stagedOutputPath, output);
         string[] expectedMac = [runner.Requests[1].Arguments[^1], stagedOutputPath, "-c4000"];
         Assert.Equal<string>(expectedMac, mac.Arguments);
-        Assert.Equal(4000, ApeHeader.ReadCompressionLevel(output));
         AssertNoStagedFiles();
     }
 
@@ -626,7 +626,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             })
             .Respond(request =>
             {
-                File.WriteAllBytes(request.Arguments[1], ApeHeaderBytes());
+                File.WriteAllBytes(request.Arguments[1], FakeApeFileBytes());
                 return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
             })
             .Respond(request => DecodeResponse(request, tempPaths, payload))
@@ -820,7 +820,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             .Respond(new ProcessResult(0, string.Empty, string.Empty))
             .Respond(request =>
             {
-                File.WriteAllBytes(request.Arguments[1], ApeHeaderBytes());
+                File.WriteAllBytes(request.Arguments[1], FakeApeFileBytes());
                 return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
             });
         FfmpegAudioSplitter splitter = CreateSplitter(runner, MacPath);
@@ -1447,18 +1447,26 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             Genre: "Jazz",
             Date: "1959");
 
-    private static string ProbeJson(string codec, int bitsPerRawSample = 0)
+    private static string ProbeJson(string codec, int bitsPerRawSample = 0, int compressionLevel = 2000)
     {
         string bitsLine = bitsPerRawSample > 0
             ? $",\n      \"bits_per_raw_sample\": \"{bitsPerRawSample}\""
             : string.Empty;
+        string extradataLine = string.Empty;
+        if (string.Equals(codec, "ape", StringComparison.OrdinalIgnoreCase))
+        {
+            byte low = (byte)(compressionLevel & 0xFF);
+            byte high = (byte)((compressionLevel >> 8) & 0xFF);
+            extradataLine = $",\n      \"extradata\": \"\\n00000000: 960f {low:x2}{high:x2} 0000                           ......\\n\"";
+        }
+
         return $$"""
         {
           "streams": [
             {
               "codec_name": "{{codec}}",
               "sample_rate": "44100",
-              "channels": 2{{bitsLine}},
+              "channels": 2{{bitsLine}}{{extradataLine}},
               "duration": "100.000000"
             }
           ],
@@ -1501,11 +1509,11 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
     private string CreateApeSource(string name, int compressionLevel)
     {
         string path = Path.Combine(_workspace.Root, name);
-        File.WriteAllBytes(path, ApeHeaderBytes(compressionLevel));
+        File.WriteAllBytes(path, FakeApeFileBytes(compressionLevel));
         return path;
     }
 
-    private static byte[] ApeHeaderBytes(int compressionLevel = 2000)
+    private static byte[] FakeApeFileBytes(int compressionLevel = 2000)
     {
         byte[] header = new byte[56];
         "MAC "u8.CopyTo(header);
