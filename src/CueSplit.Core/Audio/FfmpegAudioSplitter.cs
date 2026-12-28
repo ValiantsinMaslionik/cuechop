@@ -222,7 +222,7 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
         TimeSpan? end,
         TrackMetadata metadata,
         bool verifyIntegrity = true,
-        IProgress<double>? progress = null,
+        IProgress<TrackProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
@@ -270,7 +270,7 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
             }
 
             lastReported = clamped;
-            progress?.Report(clamped);
+            progress?.Report(new TrackProgress(TrackProgressStage.Splitting, clamped));
         }
 
         void OnOutputLine(string line)
@@ -348,6 +348,7 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
 
         try
         {
+            progress?.Report(new TrackProgress(TrackProgressStage.Verifying, 0d));
             await VerifyIntegrityAsync(sourceFullPath, start, end, outputFullPath, cancellationToken).ConfigureAwait(false);
             return true;
         }

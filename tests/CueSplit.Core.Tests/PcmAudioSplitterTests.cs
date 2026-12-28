@@ -636,7 +636,7 @@ public class PcmAudioSplitterTests : IDisposable
         Assert.Equal("pcm_s16le", wavInfo.Codec);
         Assert.Equal(2, wavInfo.Channels);
         Assert.Equal(sampleRate, wavInfo.SampleRate);
-        Assert.Equal(1d, wavProgress.Values[^1]);
+        Assert.Equal(1d, wavProgress.SplittingValues[^1]);
 
         string aiffSource = TempPath("zero.aiff");
         File.WriteAllBytes(aiffSource, BuildAiff(MakePattern(frames * 4, seed: 32), 2, sampleRate, 16));
@@ -658,7 +658,7 @@ public class PcmAudioSplitterTests : IDisposable
         AudioSourceInfo aiffInfo = await _splitter.ProbeAsync(aiffOutput);
         Assert.Equal(0, aiffInfo.TotalSamples);
         Assert.Equal("pcm_s16be", aiffInfo.Codec);
-        Assert.Equal(1d, aiffProgress.Values[^1]);
+        Assert.Equal(1d, aiffProgress.SplittingValues[^1]);
     }
 
     [Fact]
@@ -718,20 +718,55 @@ public class PcmAudioSplitterTests : IDisposable
         RecordingProgress progress = new();
         await _splitter.SplitAsync(source, output, TimeSpan.Zero, null, Metadata, progress: progress);
 
-        Assert.True(progress.Values.Count > 3, $"Expected multiple progress reports, got {progress.Values.Count}.");
-        Assert.Equal(0d, progress.Values[0]);
-        Assert.Equal(1d, progress.Values[^1]);
-        for (int i = 0; i < progress.Values.Count; i++)
+        double[] values = progress.SplittingValues;
+        Assert.True(values.Length > 3, $"Expected multiple progress reports, got {values.Length}.");
+        Assert.Equal(0d, values[0]);
+        Assert.Equal(1d, values[^1]);
+        for (int i = 0; i < values.Length; i++)
         {
-            Assert.InRange(progress.Values[i], 0d, 1d);
+            Assert.InRange(values[i], 0d, 1d);
             if (i > 0)
             {
-                Assert.True(progress.Values[i] >= progress.Values[i - 1], $"Progress went backwards at index {i}.");
+                Assert.True(values[i] >= values[i - 1], $"Progress went backwards at index {i}.");
             }
         }
 
-        Assert.Equal(1, progress.Values.Count(v => v == 1d));
+        Assert.Equal(1, values.Count(v => v == 1d));
         Assert.Equal(pcm, ReadWavData(output));
+    }
+
+    [Fact]
+    public async Task Split_VerifyIntegrity_ReportsVerifyingStageAfterSplitting()
+    {
+        const int sampleRate = 8000;
+        byte[] pcm = MakePattern(100 * 2, seed: 49);
+        string source = TempPath("verify-stage.wav");
+        File.WriteAllBytes(source, BuildWav(pcm, channels: 1, sampleRate, bitsPerSample: 16));
+        string output = TempPath("verify-stage-out.wav");
+        RecordingProgress progress = new();
+
+        await _splitter.SplitAsync(source, output, TimeSpan.Zero, null, Metadata, verifyIntegrity: true, progress: progress);
+
+        Assert.Equal(TrackProgressStage.Splitting, progress.Reports[0].Stage);
+        TrackProgress verifying = Assert.Single(progress.Reports, r => r.Stage == TrackProgressStage.Verifying);
+        Assert.Equal(0d, verifying.Fraction);
+        Assert.Equal(1d, progress.SplittingValues[^1]);
+    }
+
+    [Fact]
+    public async Task Split_VerifyIntegrityDisabled_DoesNotReportVerifyingStage()
+    {
+        const int sampleRate = 8000;
+        byte[] pcm = MakePattern(100 * 2, seed: 51);
+        string source = TempPath("no-verify-stage.wav");
+        File.WriteAllBytes(source, BuildWav(pcm, channels: 1, sampleRate, bitsPerSample: 16));
+        string output = TempPath("no-verify-stage-out.wav");
+        RecordingProgress progress = new();
+
+        bool verified = await _splitter.SplitAsync(source, output, TimeSpan.Zero, null, Metadata, verifyIntegrity: false, progress: progress);
+
+        Assert.False(verified);
+        Assert.DoesNotContain(progress.Reports, r => r.Stage == TrackProgressStage.Verifying);
     }
 
     [Fact]
@@ -803,7 +838,7 @@ public class PcmAudioSplitterTests : IDisposable
         using CancellationTokenSource cts = new();
         SyncProgress progress = new(value =>
         {
-            if (value > 0)
+            if (value.Stage == TrackProgressStage.Splitting && value.Fraction > 0)
             {
                 cts.Cancel();
             }
@@ -1217,15 +1252,20 @@ public class PcmAudioSplitterTests : IDisposable
         BinaryPrimitives.WriteUInt64BigEndian(dest[2..], value << (63 - mostSignificantBit));
     }
 
-    private sealed class RecordingProgress : IProgress<double>
+    private sealed class RecordingProgress : IProgress<TrackProgress>
     {
-        public List<double> Values { get; } = [];
+        public List<TrackProgress> Reports { get; } = [];
 
-        public void Report(double value) => Values.Add(value);
+        public double[] SplittingValues => Reports
+            .Where(r => r.Stage == TrackProgressStage.Splitting)
+            .Select(r => r.Fraction)
+            .ToArray();
+
+        public void Report(TrackProgress value) => Reports.Add(value);
     }
 
-    private sealed class SyncProgress(Action<double> onReport) : IProgress<double>
+    private sealed class SyncProgress(Action<TrackProgress> onReport) : IProgress<TrackProgress>
     {
-        public void Report(double value) => onReport(value);
+        public void Report(TrackProgress value) => onReport(value);
     }
 }

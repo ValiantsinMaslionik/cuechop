@@ -43,7 +43,7 @@ public sealed class PcmAudioSplitter : IAudioSplitter
         TimeSpan? end,
         TrackMetadata metadata,
         bool verifyIntegrity = true,
-        IProgress<double>? progress = null,
+        IProgress<TrackProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
@@ -111,11 +111,11 @@ public sealed class PcmAudioSplitter : IAudioSplitter
                 await destination.WriteAsync(header, cancellationToken).ConfigureAwait(false);
 
                 source.Position = byteOffset;
-                progress?.Report(0d);
+                progress?.Report(new TrackProgress(TrackProgressStage.Splitting, 0d));
 
                 if (byteCount == 0)
                 {
-                    progress?.Report(1d);
+                    progress?.Report(new TrackProgress(TrackProgressStage.Splitting, 1d));
                 }
                 else
                 {
@@ -140,7 +140,9 @@ public sealed class PcmAudioSplitter : IAudioSplitter
                             copied += read;
                             remaining -= read;
 
-                            progress?.Report(remaining == 0 ? 1d : (double)copied / byteCount);
+                            progress?.Report(new TrackProgress(
+                                TrackProgressStage.Splitting,
+                                remaining == 0 ? 1d : (double)copied / byteCount));
                         }
                     }
                     finally
@@ -165,6 +167,7 @@ public sealed class PcmAudioSplitter : IAudioSplitter
                 return false;
             }
 
+            progress?.Report(new TrackProgress(TrackProgressStage.Verifying, 0d));
             VerifyIntegrity(fullSourcePath, byteOffset, byteCount, fullOutputPath, cancellationToken);
             return true;
         }

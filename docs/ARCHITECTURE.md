@@ -149,7 +149,7 @@ CueSplit.slnx
 
 **`SplitOptions`** — `OutputDirectory`, `Pregap` (default `AppendToPreviousTrack`), `NameTemplate` (null → default), `OverwriteExisting`, `VerifyIntegrity` (default `true`).
 
-**`SplitProgress`** — `(CompletedTracks, TotalTracks, CurrentTrack, TrackFraction)` with a computed `OverallFraction` (0–1). Reported at track start and end, and per-track fractions from the backend.
+**`SplitProgress`** — `(CompletedTracks, TotalTracks, CurrentTrack, TrackFraction, Stage)` with a computed `OverallFraction` (0–1). Reported at track start and end, and per-track `TrackProgress` (`Splitting`/`Verifying` stage + stage fraction) from the backend; while `Stage` is `Verifying`, `TrackFraction` stays at 1 so the overall progress bar never moves backwards.
 
 **`SplitResult`** — one `SplitTrackResult(TrackNumber, Title, OutputPath, Succeeded, Error?, Verified?)` per audio track plus aggregates (`SucceededCount`, `FailedCount`, `Succeeded`, `Failures`). `Verified` is `true` when the track was verified sample-exact, `null` when verification was skipped/not applicable.
 
@@ -179,12 +179,15 @@ public interface IAudioSplitter
         TimeSpan start, TimeSpan? end,
         TrackMetadata metadata,
         bool verifyIntegrity = true,
-        IProgress<double>? progress = null,
+        IProgress<TrackProgress>? progress = null,
         CancellationToken cancellationToken = default);
+    // progress reports (Stage, Fraction): Splitting for the write, then Verifying when verification starts;
     // returns true = verified sample-exact, false = verification skipped/not applicable;
     // a mismatch (or a verification step that cannot run) throws AudioSplitException.
 }
 ```
+
+- `TrackProgressStage` — `Splitting` or `Verifying`; `TrackProgress(Stage, Fraction)` is the per-track progress payload with fraction within the stage.
 
 - `AudioSourceInfo`: `FilePath`, `TotalSamples` (frames), `SampleRate`, `Channels`, `BitsPerSample` (0 when n/a), `Codec`, and canonical `Tags`.
 - Backends must never modify the source and must delete partial outputs on failure (best-effort).
@@ -195,7 +198,7 @@ public interface IAudioSplitter
 - Splits by copying the exact source bytes of `[startSample, endSample)` (sliced at `BlockAlign` boundaries) behind a freshly built canonical header — no decode/re-encode.
 - Header writing (`PcmFileWriter`): WAV `fmt `/`data` (+ `LIST INFO` tags, odd-byte padding); AIFF `COMM`/`SSND` (80-bit extended sample rate) and AIFC `FVER`/`sowt`; enforces the RIFF/AIFF 4 GiB limits.
 - Tag writing: WAV `LIST INFO` (`INAM`, `IART`, `IPRD`, `ICRD`, `IGNR`, `IPRT`); AIFF/AIFC `ID3 ` chunk (ID3v2.4, UTF-8). Tag reading: the same chunks plus AIFF `NAME`/`AUTH`/`ANNO` and ID3v2.2–2.4.
-- Verification: re-read the written file with `PcmHeaderReader` and compare its PCM payload bytes with the source range via `PcmPayloadComparer` (64 KiB chunks, `ArrayPool` buffers).
+- Verification: re-read the written file with `PcmHeaderReader` and compare its PCM payload bytes with the source range via `PcmPayloadComparer` (64 KiB chunks, `ArrayPool` buffers); reports the `Verifying` stage before comparing.
 
 **ffmpeg backend** (`FfmpegAudioSplitter`, `FfmpegLocator`, `FfmpegTools`, `Ffmpeg/`)
 
@@ -207,7 +210,7 @@ public interface IAudioSplitter
 - Arguments: `-ss <start> -i <source> [-t <duration>] -map 0:a:0 -c:a <codec>`, metadata via `-metadata`, `-progress pipe:1` parsed per line (progress and `out_time*`). Always passes `-nostdin` (a closed stdin makes ffmpeg exit early).
 - `FfmpegLocator.Locate()`: searches the app directory, then `PATH` (current process `PATH` merged with the **user and machine registry `PATH`** so a stale process environment still finds tools installed later). Requires *both* `ffmpeg.exe` and `ffprobe.exe` in the same directory; `null` when missing.
 - `IProcessRunner`/`SystemProcessRunner`: async child-process wrapper, both pipes drained concurrently, per-line stdout callback, whole-tree kill on cancellation with a 5 s drain. `ProcessResult` captures stdout **as text** — never use it for binary data (verification decodes to temp WAV files instead).
-- Verification (lossless re-encodes only): decode the written output **and** the source segment to canonical PCM WAV temp files (`-c:a pcm_s16le -f wav`, Guid-named in `Path.GetTempPath()`, deleted in `finally`), then compare payloads via `PcmHeaderReader` + `PcmPayloadComparer`. Stream-copy codecs return `false` without decoding. Decode errors or mismatches fail the track.
+- Verification (lossless re-encodes only): reports the `Verifying` stage, decodes the written output **and** the source segment to canonical PCM WAV temp files (`-c:a pcm_s16le -f wav`, Guid-named in `Path.GetTempPath()`, deleted in `finally`), then compares payloads via `PcmHeaderReader` + `PcmPayloadComparer`. Stream-copy codecs return `false` without decoding or reporting `Verifying`. Decode errors or mismatches fail the track.
 
 ### 4.5 Tag canonicalization — `AudioTags`
 
@@ -239,7 +242,7 @@ Canonical keys: `title`, `artist`, `album`, `album_artist`, `genre`, `date`, `tr
 | Splitting | `StartSplitAsync`/`StartBatchSplitAsync` (`SetBusy(true)` disables Open/Browse/template/checkboxes; shows Cancel) |
 | Done / Partial / Failed / Cancelled | split result or exception |
 
-Track statuses: `Queued`, `Starting…`, `Splitting…`, `Done ✓` (verified), `Done` (unverified/skipped), `Failed`, `Cancelled`, `Not written`, `Data track — skipped`.
+Track statuses: `Queued`, `Starting…`, `Splitting…`, `Verifying…` (when the verify stage starts and "Verify sample-exact cuts" is checked), `Done ✓` (verified), `Done` (unverified/skipped), `Failed`, `Cancelled`, `Not written`, `Data track — skipped`.
 
 ### 5.2 Inputs & the batch queue
 
@@ -288,7 +291,7 @@ No settings are persisted today. Future persisted settings (e.g. the name templa
 
 ### 6.2 Verification (PCM / lossless re-encode)
 
-Write track → (PCM) re-read payload & compare bytes against source range, or (ffmpeg lossless) decode output + source segment to temp WAVs and compare payloads → mismatch throws `AudioSplitException` → track is `Failed`, partial output deleted → UI shows `Failed`.
+Write track → backend reports `Verifying` (UI status column shows `Verifying…`) → (PCM) re-read payload & compare bytes against source range, or (ffmpeg lossless) decode output + source segment to temp WAVs and compare payloads → mismatch throws `AudioSplitException` → track is `Failed`, partial output deleted → UI shows `Failed`.
 
 ### 6.3 Batch
 
@@ -332,9 +335,9 @@ Windows 10 1809+ / 11, x64. The published exe is fully self-contained — the .N
 
 ## 9. Testing strategy
 
-- **Unit tests** (`tests/CueSplit.Core.Tests`, 306 tests, 0 warnings): per-component classes — `CueParserTests` (encodings, quoting, multi-`FILE`, `INDEX 00/01`, duplicates/backwards/invalid times), `CueTimeTests`, `SplitPlannerTests` (all pregap modes, collisions, extensions), `TrackFileNameBuilderTests` (tokens, sanitization, reserved names, length cap), `SplitServiceTests` (fake splitter: happy path, metadata, progress, per-track failures, cancellation, pre-flight errors, verification flags), `PcmAudioSplitterTests` (WAV PCM/float/extensible, AIFF/AIFC, odd padding, tags, verification), `FfmpegAudioSplitterTests` (argument construction, progress parsing, codec strategy, error handling, verification logic), `FfmpegLocatorTests`.
+- **Unit tests** (`tests/CueSplit.Core.Tests`, 298 tests, 0 warnings): per-component classes — `CueParserTests` (encodings, quoting, multi-`FILE`, `INDEX 00/01`, duplicates/backwards/invalid times), `CueTimeTests`, `SplitPlannerTests` (all pregap modes, collisions, extensions), `TrackFileNameBuilderTests` (tokens, sanitization, reserved names, length cap), `SplitServiceTests` (fake splitter: happy path, metadata, progress, per-track failures, cancellation, pre-flight errors, verification flags), `PcmAudioSplitterTests` (WAV PCM/float/extensible, AIFF/AIFC, odd padding, tags, verification), `FfmpegAudioSplitterTests` (argument construction, progress parsing, codec strategy, error handling, verification logic), `FfmpegLocatorTests`.
 - **Integration tests** (`FfmpegIntegrationTests`): real ffmpeg end-to-end through `SplitService` (FLAC sample-exact + verify, MP3 stream copy, mismatch detection). Every test returns immediately when `FfmpegLocator.Locate()` is `null`, so the suite stays green on machines without ffmpeg.
-- **UI smoke suite** (`tests/UiSmoke/run-ui-smoke.ps1`): PowerShell UI Automation driving the real app (`System.Windows.Automation`, elements located by `AutomationId`). Scenarios: single cue (default output folder = cue dir, template + Apply, `Done ✓` statuses, Open folder), pregap removal with exact duration checks (RIFF-chunk parsing — app-written WAVs have a `LIST INFO` chunk before `data`), multi-`FILE` sheets, batch splitting (banner, per-cue outputs, completion status), FLAC verified vs MP3 unverified. The script deletes its temp work dir.
+- **UI smoke suite** (`tests/UiSmoke/run-ui-smoke.ps1`): PowerShell UI Automation driving the real app (`System.Windows.Automation`, elements located by `AutomationId`). Scenarios: single cue (default output folder = cue dir, template + Apply, `Done ✓` statuses, Open folder), pregap removal with exact duration checks (RIFF-chunk parsing — app-written WAVs have a `LIST INFO` chunk before `data`), multi-`FILE` sheets, batch splitting (banner, per-cue outputs, completion status), FLAC verified (`Verifying…` status observed) vs MP3 unverified. The script deletes its temp work dir.
   - Gotcha: the `.ps1` must stay **UTF-8 with BOM** — Windows PowerShell 5.1 otherwise misreads the non-ASCII `✓`/`—` characters.
 - The smoke suite should be run against each publish target after packaging changes (Debug for fast iteration, then the published single exe).
 

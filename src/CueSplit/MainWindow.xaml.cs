@@ -658,9 +658,16 @@ public sealed partial class MainWindow : Window
         }
 
         TrackItem? track = _tracks.FirstOrDefault(t => t.TrackNumber == progress.CurrentTrack.TrackNumber);
-        if (track is not null && progress.TrackFraction < 1)
+        if (track is not null)
         {
-            track.Status = progress.TrackFraction > 0 ? "Splitting…" : "Starting…";
+            if (progress.Stage == TrackProgressStage.Verifying)
+            {
+                track.Status = "Verifying…";
+            }
+            else if (progress.TrackFraction < 1)
+            {
+                track.Status = progress.TrackFraction > 0 ? "Splitting…" : "Starting…";
+            }
         }
 
         SplitProgressBar.Value = (sheetIndex + progress.OverallFraction) / sheetCount * 100;
@@ -675,9 +682,16 @@ public sealed partial class MainWindow : Window
         }
 
         TrackItem? track = _tracks.FirstOrDefault(t => t.TrackNumber == progress.CurrentTrack.TrackNumber);
-        if (track is not null && progress.TrackFraction < 1)
+        if (track is not null)
         {
-            track.Status = progress.TrackFraction > 0 ? "Splitting…" : "Starting…";
+            if (progress.Stage == TrackProgressStage.Verifying)
+            {
+                track.Status = "Verifying…";
+            }
+            else if (progress.TrackFraction < 1)
+            {
+                track.Status = progress.TrackFraction > 0 ? "Splitting…" : "Starting…";
+            }
         }
 
         SplitProgressBar.Value = progress.OverallFraction * 100;

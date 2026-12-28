@@ -12,13 +12,13 @@
 
     Scenarios:
         1. Single cue: default output folder is the cue's own directory, custom name template with
-           live preview, per-track "Done ✓" verification statuses, and Open folder button.
+           Apply button, per-track "Done ✓" verification statuses, and Open folder button.
         2. Pregap handling: the pregap selector is gone and pregap audio is always removed,
            checking the exact output durations (sample-accurate PCM).
         3. Multi-FILE cue: one cue sheet referencing two source files, both split correctly.
         4. Batch: several cue paths opened at once (command line) and split in one go.
-        5. ffmpeg formats (when available): FLAC re-encode verified sample-exact, MP3 stream copy
-           unverified.
+        5. ffmpeg formats (when available): FLAC re-encode shows the Verifying… status and is
+           verified sample-exact, MP3 stream copy unverified.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
@@ -593,6 +593,16 @@ FILE "album.mp3" MP3
         $split = Find-ById $proc.Id 'SplitButton' 60
         $null = Wait-Until { $split.Current.IsEnabled } 30 'Split enabled'
         Invoke-Element $split
+        $seenVerifying = $false
+        $deadline = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadline) {
+            $texts = Get-Texts $proc.Id
+            if ($texts | Where-Object { $_ -eq 'Verifying…' }) { $seenVerifying = $true; break }
+            if ($texts | Where-Object { $_ -like 'Wrote all*' }) { break }
+            Start-Sleep -Milliseconds 15
+        }
+        if (-not $seenVerifying) { throw "Verify stage status was not shown while splitting FLAC" }
+        Write-Output "PASS FLAC split shows Verifying… status"
         Wait-SplitDone $proc.Id 2 $flacRoot '*.flac'
         $flacs = @(Get-ChildItem $flacRoot -Filter '*.flac' | Where-Object { $_.Name -ne 'album.flac' })
         if ($flacs.Count -ne 2) { throw "Expected 2 FLAC outputs, got $($flacs.Count)" }
