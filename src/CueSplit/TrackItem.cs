@@ -35,10 +35,6 @@ public sealed class TrackItem : INotifyPropertyChanged
         }
     }
 
-    public string Subtitle { get; init; } = string.Empty;
-
-    public Visibility SubtitleVisibility => Subtitle.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-
     public required string Start { get; init; }
 
     /// <summary>Name of the source file (from the cue sheet's <c>FILE</c> directive) this track is extracted from.</summary>
@@ -63,10 +59,8 @@ public sealed class TrackItem : INotifyPropertyChanged
 
     public Visibility StatusVisibility => Status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
-    public static TrackItem From(CueSheet sheet, CueTrack track, string sourceFile, string fileName)
+    public static TrackItem From(CueTrack track, string sourceFile, string fileName)
     {
-        string performer = track.Performer ?? sheet.Performer ?? string.Empty;
-
         // Always show the full cue time ("mm:ss:ff") with leading zeros so rows stay aligned.
         string startText = track.Start.ToString();
 
@@ -76,7 +70,6 @@ public sealed class TrackItem : INotifyPropertyChanged
             IsAudio = track.IsAudio,
             Number = track.Number.ToString("00", CultureInfo.InvariantCulture),
             FileName = fileName,
-            Subtitle = performer,
             Start = startText,
             SourceFile = sourceFile,
             Status = track.IsAudio ? string.Empty : "Data track — skipped",

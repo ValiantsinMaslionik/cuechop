@@ -222,7 +222,7 @@ public sealed partial class MainWindow : Window
                 string title = string.IsNullOrWhiteSpace(track.Title)
                     ? $"Track {track.Number:00}"
                     : track.Title.Trim();
-                TrackItem item = TrackItem.From(sheet, track, file.Name, title);
+                TrackItem item = TrackItem.From(track, file.Name, title);
                 _tracks.Add(item);
 
                 // Add through Items rather than ItemsSource: CsWinRT's Native AOT support does not

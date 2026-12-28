@@ -298,7 +298,10 @@ FILE "album.wav" WAVE
                 throw "Track list file name '$expectedName' not shown"
             }
         }
-        Write-Output "PASS track list shows planned file names"
+        if (@(Get-TextElements $proc.Id 'Tone Artist' 'TracksList').Count -ne 0) {
+            throw "Track list should not show a second line (performer)"
+        }
+        Write-Output "PASS track list shows only planned file names"
 
         # Default output folder is the cue's own directory.
         $outBox = Find-ById $proc.Id 'OutputFolderBox' 10
