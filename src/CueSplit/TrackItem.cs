@@ -9,6 +9,7 @@ namespace CueSplit;
 public sealed class TrackItem : INotifyPropertyChanged
 {
     private string _status = string.Empty;
+    private string _fileName = string.Empty;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -18,7 +19,21 @@ public sealed class TrackItem : INotifyPropertyChanged
 
     public required string Number { get; init; }
 
-    public required string Title { get; init; }
+    /// <summary>Planned output file name for the current name template.</summary>
+    public string FileName
+    {
+        get => _fileName;
+        set
+        {
+            if (_fileName == value)
+            {
+                return;
+            }
+
+            _fileName = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(FileName)));
+        }
+    }
 
     public string Subtitle { get; init; } = string.Empty;
 
@@ -48,12 +63,8 @@ public sealed class TrackItem : INotifyPropertyChanged
 
     public Visibility StatusVisibility => Status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
-    public static TrackItem From(CueSheet sheet, CueTrack track, string sourceFile)
+    public static TrackItem From(CueSheet sheet, CueTrack track, string sourceFile, string fileName)
     {
-        string title = string.IsNullOrWhiteSpace(track.Title)
-            ? $"Track {track.Number:00}"
-            : track.Title;
-
         string performer = track.Performer ?? sheet.Performer ?? string.Empty;
 
         // Always show the full cue time ("mm:ss:ff") with leading zeros so rows stay aligned.
@@ -64,7 +75,7 @@ public sealed class TrackItem : INotifyPropertyChanged
             TrackNumber = track.Number,
             IsAudio = track.IsAudio,
             Number = track.Number.ToString("00", CultureInfo.InvariantCulture),
-            Title = title,
+            FileName = fileName,
             Subtitle = performer,
             Start = startText,
             SourceFile = sourceFile,

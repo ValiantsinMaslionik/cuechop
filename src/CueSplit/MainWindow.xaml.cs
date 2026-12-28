@@ -219,7 +219,10 @@ public sealed partial class MainWindow : Window
         {
             foreach (CueTrack track in file.Tracks)
             {
-                TrackItem item = TrackItem.From(sheet, track, file.Name);
+                string title = string.IsNullOrWhiteSpace(track.Title)
+                    ? $"Track {track.Number:00}"
+                    : track.Title.Trim();
+                TrackItem item = TrackItem.From(sheet, track, file.Name, title);
                 _tracks.Add(item);
 
                 // Add through Items rather than ItemsSource: CsWinRT's Native AOT support does not
@@ -285,6 +288,11 @@ public sealed partial class MainWindow : Window
         try
         {
             SplitPlan plan = SplitPlanner.CreatePlan(_sheet, SelectedPregap, SelectedNameTemplate);
+            for (int i = 0; i < _tracks.Count && i < plan.Tracks.Count; i++)
+            {
+                _tracks[i].FileName = plan.Tracks[i].OutputFileName;
+            }
+
             PlannedTrack? first = plan.Tracks.FirstOrDefault(t => t.Track.IsAudio);
             NamePreviewText.Text = first is null
                 ? "No audio tracks to write."

@@ -306,6 +306,14 @@ FILE "album.wav" WAVE
         }
         Write-Output "PASS track start times formatted mm:ss:ff"
 
+        $texts = Get-Texts $proc.Id
+        foreach ($expectedName in @('01 - Low Tone.wav', '02 - High Tone.wav')) {
+            if (-not ($texts | Where-Object { $_ -eq $expectedName })) {
+                throw "Track list file name '$expectedName' not shown"
+            }
+        }
+        Write-Output "PASS track list shows planned file names"
+
         # Default output folder is the cue's own directory.
         $outBox = Find-ById $proc.Id 'OutputFolderBox' 10
         if ((Get-ElementValue $outBox).TrimEnd('\') -ne $root.TrimEnd('\')) {
@@ -329,6 +337,8 @@ FILE "album.wav" WAVE
         Set-ElementText $tpl '{track} - {title}'
         $null = Wait-Until { (Find-ById $proc.Id 'NamePreviewText' 5).Current.Name -eq 'First file: 1 - Low Tone.wav' } 10 'custom preview'
         Write-Output "PASS custom preview updates"
+        $null = Wait-Until { Get-Texts $proc.Id | Where-Object { $_ -eq '1 - Low Tone.wav' } } 10 'track list file name refresh'
+        Write-Output "PASS track list file names follow the template"
 
         Invoke-Element $split
         Wait-SplitDone $proc.Id 2 $root '* - *.wav'
