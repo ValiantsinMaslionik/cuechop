@@ -11,6 +11,7 @@ namespace CueSplit.Core.Tests;
 /// End-to-end checks against a real ffmpeg/ffprobe install. These tests return immediately when
 /// ffmpeg is not available on the machine (see <see cref="FfmpegLocator.Locate()"/>).
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class FfmpegIntegrationTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "cuesplit-ffmpeg-it-" + Guid.NewGuid().ToString("N"));

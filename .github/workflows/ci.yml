@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
 
@@ -9,7 +10,8 @@ permissions:
 
 # Post-merge check: Release build + unit tests only. Backend integration tests
 # (ffmpeg/Monkey's Audio) and the WinUI smoke suite run in the PR check workflow,
-# which installs those tools.
+# which installs those tools. workflow_dispatch allows running this workflow on
+# any branch to verify it before merging.
 jobs:
   unit-tests:
     name: Unit tests
@@ -28,8 +30,9 @@ jobs:
       - name: Build (Release)
         run: dotnet build CueSplit.slnx -c Release
 
-      # Integration tests need ffmpeg/ffprobe and Monkey's Audio (MAC.exe) and
-      # simply return early when those tools are missing; exclude them here so
-      # they only run in the PR check workflow where the tools are installed.
+      # Integration test classes are marked [Trait("Category", "Integration")];
+      # they need ffmpeg/ffprobe and Monkey's Audio (MAC.exe) and simply return
+      # early when those tools are missing, so exclude them here. They run only
+      # in the PR check workflow where the tools are installed.
       - name: Unit tests (Release)
-        run: dotnet test CueSplit.slnx -c Release --no-build --filter "FullyQualifiedName!~FfmpegIntegrationTests"
+        run: dotnet test CueSplit.slnx -c Release --no-build --filter "Category!=Integration"
