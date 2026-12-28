@@ -55,7 +55,7 @@ public sealed partial class MainWindow : Window
             // The icon is cosmetic; the app must still start when it cannot be loaded.
         }
 
-        Title = "cuesplit";
+        Title = "CueSplit";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         SystemBackdrop = new MicaBackdrop();
@@ -251,7 +251,7 @@ public sealed partial class MainWindow : Window
         UpdateNamePreview();
 
         StatusText.Text = $"Loaded {fileName} — {sheet.TrackCount} tracks from {sheet.Files.Count} source file(s)";
-        Title = $"{albumTitle} — cuesplit";
+        Title = $"{albumTitle} — CueSplit";
         AppTitleBar.Title = Title;
     }
 

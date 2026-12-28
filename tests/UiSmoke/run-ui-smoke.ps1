@@ -265,6 +265,12 @@ FILE "album.wav" WAVE
         $split = Find-ById $proc.Id 'SplitButton' 60
         $null = Wait-Until { $split.Current.IsEnabled } 30 'Split enabled'
 
+        $texts = Get-Texts $proc.Id
+        if (-not ($texts | Where-Object { $_ -eq 'CueSplit' })) {
+            throw "App header label 'CueSplit' not found"
+        }
+        Write-Output "PASS header label is CueSplit"
+
         # Default output folder is the cue's own directory.
         $outBox = Find-ById $proc.Id 'OutputFolderBox' 10
         if ((Get-ElementValue $outBox).TrimEnd('\') -ne $root.TrimEnd('\')) {

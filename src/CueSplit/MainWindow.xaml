@@ -22,7 +22,7 @@
         <!-- Themed title bar: matches the app's Mica/light/dark appearance -->
         <TitleBar x:Name="AppTitleBar"
                   Grid.Row="0"
-                  Title="cuesplit" />
+                  Title="CueSplit" />
 
         <!-- Header -->
         <Grid Grid.Row="1" Padding="28,24,28,12" ColumnSpacing="16">
@@ -32,7 +32,7 @@
             </Grid.ColumnDefinitions>
 
             <StackPanel VerticalAlignment="Center" Spacing="2">
-                <TextBlock Text="cuesplit"
+                <TextBlock Text="CueSplit"
                            FontSize="26"
                            FontWeight="SemiBold"
                            TextTrimming="CharacterEllipsis" />

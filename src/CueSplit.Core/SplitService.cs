@@ -90,7 +90,7 @@ public sealed class SplitService
             {
                 throw new AudioSplitException(
                     $"No splitter is available for \"{file.Name}\". PCM WAV/AIFF files are split natively; other formats need ffmpeg — " +
-                    "install it and make sure ffmpeg.exe and ffprobe.exe are on PATH or beside cuesplit.");
+                    "install it and make sure ffmpeg.exe and ffprobe.exe are on PATH or beside CueSplit.");
             }
 
             AudioSourceInfo info = await splitter.ProbeAsync(sourcePath, cancellationToken).ConfigureAwait(false);
