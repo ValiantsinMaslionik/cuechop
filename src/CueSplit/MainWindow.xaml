@@ -32,10 +32,12 @@
             </Grid.ColumnDefinitions>
 
             <StackPanel VerticalAlignment="Center" Spacing="2">
-                <TextBlock Text="CueSplit"
-                           FontSize="26"
+                <TextBlock FontSize="26"
                            FontWeight="SemiBold"
-                           TextTrimming="CharacterEllipsis" />
+                           TextTrimming="CharacterEllipsis">
+                    <Hyperlink x:Name="AppLink"
+                               NavigateUri="https://github.com/ValiantsinMaslionik/cuesplit">CueSplit</Hyperlink>
+                </TextBlock>
                 <TextBlock Text="Split a single-file album (FLAC, WAV, MP3, …) into tracks using its .cue sheet."
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                            TextTrimming="CharacterEllipsis" />

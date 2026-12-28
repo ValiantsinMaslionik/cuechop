@@ -265,11 +265,11 @@ FILE "album.wav" WAVE
         $split = Find-ById $proc.Id 'SplitButton' 60
         $null = Wait-Until { $split.Current.IsEnabled } 30 'Split enabled'
 
-        $texts = Get-Texts $proc.Id
-        if (-not ($texts | Where-Object { $_ -eq 'CueSplit' })) {
-            throw "App header label 'CueSplit' not found"
+        $link = Find-ById $proc.Id 'AppLink' 10
+        if ($link.Current.Name -ne 'CueSplit' -or $link.Current.ControlType -ne [System.Windows.Automation.ControlType]::Hyperlink) {
+            throw "App header link unexpected: name='$($link.Current.Name)' type=$($link.Current.ControlType.ProgrammaticName)"
         }
-        Write-Output "PASS header label is CueSplit"
+        Write-Output "PASS header shows linked CueSplit label"
 
         # Default output folder is the cue's own directory.
         $outBox = Find-ById $proc.Id 'OutputFolderBox' 10

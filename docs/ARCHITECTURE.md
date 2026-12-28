@@ -221,7 +221,7 @@ Canonical keys: `title`, `artist`, `album`, `album_artist`, `genre`, `date`, `tr
 
 `MainWindow` is a single window with a custom `TitleBar` (`ExtendsContentIntoTitleBar` + `SetTitleBar(AppTitleBar)`), a `MicaBackdrop`, and these areas:
 
-1. **Header** — `Open .cue sheet` (accent button, multi-select picker).
+1. **Header** — `CueSplit` title link (`AppLink`, opens `https://github.com/ValiantsinMaslionik/cuesplit`), `Open .cue sheet` (accent button, multi-select picker).
 2. **Error banner** — `ErrorBar` `InfoBar` for parse/pre-flight errors (1-based line number for parse failures).
 3. **Empty state** / **Loaded state** (mutually exclusive grids).
 4. **Loaded state**:
@@ -364,6 +364,6 @@ Windows 10 1809+ / 11, x64. The published exe is fully self-contained — the .N
 
 ## 12. Appendix — stable identifiers
 
-**Automation IDs** (used by the smoke suite): `OpenButton`, `ErrorBar`, `AlbumTitleText`, `OutputFolderBox`, `BrowseButton`, `NameTemplateBox`, `NameTemplateHint`, `NamePreviewText`, `PregapCombo`, `OverwriteCheck`, `VerifyCheck`, `BatchBar`, `BatchText`, `BatchClearButton`, `OpenOutputButton`, `CancelButton`, `SplitButton`, `SplitProgressBar`, `TracksList`, `StatusText`, `AppTitleBar`.
+**Automation IDs** (used by the smoke suite): `AppLink`, `OpenButton`, `ErrorBar`, `AlbumTitleText`, `OutputFolderBox`, `BrowseButton`, `NameTemplateBox`, `NameTemplateHint`, `NamePreviewText`, `PregapCombo`, `OverwriteCheck`, `VerifyCheck`, `BatchBar`, `BatchText`, `BatchClearButton`, `OpenOutputButton`, `CancelButton`, `SplitButton`, `SplitProgressBar`, `TracksList`, `StatusText`, `AppTitleBar`.
 
 **Canonical tag keys**: `title`, `artist`, `album`, `album_artist`, `genre`, `date`, `track`, `comment`.
