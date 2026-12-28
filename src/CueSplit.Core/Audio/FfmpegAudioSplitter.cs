@@ -437,7 +437,7 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
             try
             {
                 macResult = await _runner
-                    .RunAsync(_macPath!, macArguments, onStandardOutputLine: null, cancellationToken, Encoding.Unicode)
+                    .RunAsync(_macPath!, macArguments, onStandardOutputLine: null, outputEncoding: Encoding.Unicode, cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (OperationCanceledException)

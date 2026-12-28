@@ -574,8 +574,8 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             "tool.exe",
             ["arg"],
             onStandardOutputLine: null,
-            CancellationToken.None,
-            Encoding.Unicode);
+            Encoding.Unicode,
+            CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(["arg"], runner.Arguments);
@@ -1588,8 +1588,8 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         string FileName,
         IReadOnlyList<string> Arguments,
         Action<string>? OnStandardOutputLine,
-        CancellationToken CancellationToken,
-        Encoding? OutputEncoding = null);
+        Encoding? OutputEncoding,
+        CancellationToken CancellationToken);
 
     private sealed class FakeProcessRunner : IProcessRunner
     {
@@ -1639,16 +1639,16 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             IReadOnlyList<string> arguments,
             Action<string>? onStandardOutputLine,
             CancellationToken cancellationToken) =>
-            RunAsync(fileName, arguments, onStandardOutputLine, cancellationToken, outputEncoding: null);
+            RunAsync(fileName, arguments, onStandardOutputLine, outputEncoding: null, cancellationToken: cancellationToken);
 
         public Task<ProcessResult> RunAsync(
             string fileName,
             IReadOnlyList<string> arguments,
             Action<string>? onStandardOutputLine,
-            CancellationToken cancellationToken,
-            Encoding? outputEncoding)
+            Encoding? outputEncoding,
+            CancellationToken cancellationToken)
         {
-            var request = new ProcessRunRequest(fileName, arguments.ToArray(), onStandardOutputLine, cancellationToken, outputEncoding);
+            var request = new ProcessRunRequest(fileName, arguments.ToArray(), onStandardOutputLine, outputEncoding, cancellationToken);
             Requests.Add(request);
             if (_responses.Count == 0)
             {

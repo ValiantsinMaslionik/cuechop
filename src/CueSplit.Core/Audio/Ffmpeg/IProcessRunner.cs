@@ -31,7 +31,7 @@ public interface IProcessRunner
         string fileName,
         IReadOnlyList<string> arguments,
         Action<string>? onStandardOutputLine,
-        CancellationToken cancellationToken,
-        Encoding? outputEncoding) =>
+        Encoding? outputEncoding,
+        CancellationToken cancellationToken) =>
         RunAsync(fileName, arguments, onStandardOutputLine, cancellationToken);
 }

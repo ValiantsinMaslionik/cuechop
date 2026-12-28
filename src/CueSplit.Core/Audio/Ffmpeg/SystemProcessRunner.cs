@@ -14,14 +14,14 @@ public sealed class SystemProcessRunner : IProcessRunner
         IReadOnlyList<string> arguments,
         Action<string>? onStandardOutputLine,
         CancellationToken cancellationToken) =>
-        RunAsync(fileName, arguments, onStandardOutputLine, cancellationToken, outputEncoding: null);
+        RunAsync(fileName, arguments, onStandardOutputLine, outputEncoding: null, cancellationToken: cancellationToken);
 
     public async Task<ProcessResult> RunAsync(
         string fileName,
         IReadOnlyList<string> arguments,
         Action<string>? onStandardOutputLine,
-        CancellationToken cancellationToken,
-        Encoding? outputEncoding)
+        Encoding? outputEncoding,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
         ArgumentNullException.ThrowIfNull(arguments);
