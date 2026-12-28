@@ -54,5 +54,9 @@
     <Content Include="Assets\cuesplit.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <!-- Header app icon; the high-resolution PNG sits beside the linked app name. -->
+    <Content Include="Assets\cuesplit-icon.png">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
 </Project>

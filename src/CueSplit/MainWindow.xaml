@@ -31,16 +31,25 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <StackPanel VerticalAlignment="Center" Spacing="2">
-                <TextBlock FontSize="26"
-                           FontWeight="SemiBold"
-                           TextTrimming="CharacterEllipsis">
-                    <Hyperlink x:Name="AppLink"
-                               NavigateUri="https://github.com/ValiantsinMaslionik/cuesplit">CueSplit</Hyperlink>
-                </TextBlock>
-                <TextBlock Text="Split a single-file album (FLAC, WAV, MP3, …) into tracks using its .cue sheet."
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                           TextTrimming="CharacterEllipsis" />
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="12">
+                <Image x:Name="AppIconImage"
+                       Source="ms-appx:///Assets/cuesplit-icon.png"
+                       Stretch="Uniform"
+                       VerticalAlignment="Center" />
+                <StackPanel x:Name="HeaderText"
+                            VerticalAlignment="Center"
+                            Spacing="2"
+                            SizeChanged="HeaderText_SizeChanged">
+                    <TextBlock FontSize="26"
+                               FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis">
+                        <Hyperlink x:Name="AppLink"
+                                   NavigateUri="https://github.com/ValiantsinMaslionik/cuesplit">CueSplit</Hyperlink>
+                    </TextBlock>
+                    <TextBlock Text="Split a single-file album (FLAC, WAV, MP3, …) into tracks using its .cue sheet."
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               TextTrimming="CharacterEllipsis" />
+                </StackPanel>
             </StackPanel>
 
             <Button x:Name="OpenButton"

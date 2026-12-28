@@ -271,6 +271,13 @@ FILE "album.wav" WAVE
         }
         Write-Output "PASS header shows linked CueSplit label"
 
+        $icon = Find-ById $proc.Id 'AppIconImage' 10
+        $rect = $icon.Current.BoundingRectangle
+        if ($rect.Width -le 0 -or [Math]::Abs($rect.Width - $rect.Height) -gt 1) {
+            throw "Header icon is not a square: $($rect.Width)x$($rect.Height)"
+        }
+        Write-Output "PASS header icon rendered $([int]$rect.Width)x$([int]$rect.Height)"
+
         # Default output folder is the cue's own directory.
         $outBox = Find-ById $proc.Id 'OutputFolderBox' 10
         if ((Get-ElementValue $outBox).TrimEnd('\') -ne $root.TrimEnd('\')) {

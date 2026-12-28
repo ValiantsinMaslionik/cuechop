@@ -221,7 +221,7 @@ Canonical keys: `title`, `artist`, `album`, `album_artist`, `genre`, `date`, `tr
 
 `MainWindow` is a single window with a custom `TitleBar` (`ExtendsContentIntoTitleBar` + `SetTitleBar(AppTitleBar)`), a `MicaBackdrop`, and these areas:
 
-1. **Header** — `CueSplit` title link (`AppLink`, opens `https://github.com/ValiantsinMaslionik/cuesplit`), `Open .cue sheet` (accent button, multi-select picker).
+1. **Header** — app icon (`AppIconImage`, `Assets/cuesplit-icon.png`, square and sized to the title/description block height), `CueSplit` title link (`AppLink`, opens `https://github.com/ValiantsinMaslionik/cuesplit`), `Open .cue sheet` (accent button, multi-select picker).
 2. **Error banner** — `ErrorBar` `InfoBar` for parse/pre-flight errors (1-based line number for parse failures).
 3. **Empty state** / **Loaded state** (mutually exclusive grids).
 4. **Loaded state**:
@@ -272,7 +272,7 @@ No settings are persisted today. Future persisted settings (e.g. the name templa
 
 ### 5.7 Icon
 
-`Assets/cuesplit.ico` (multi-size; source drawing `Assets/cuesplit-icon.png`) is set as `<ApplicationIcon>` (exe icon) and at runtime via `AppWindow.SetIcon`. The runtime lookup tries, in order: `AppContext.BaseDirectory\Assets\cuesplit.ico`, `AppContext.BaseDirectory\cuesplit.ico`, exe-dir variants. This matters because single-file publish extracts bundled content (keeping its relative `Assets\` path) to `%TEMP%\.net\CueSplit\<hash>\`, and `AppContext.BaseDirectory` points at the extraction root. Failure to load the icon is swallowed (cosmetic only).
+`Assets/cuesplit.ico` (multi-size; source drawing `Assets/cuesplit-icon.png`, also bundled as Content for the header image) is set as `<ApplicationIcon>` (exe icon) and at runtime via `AppWindow.SetIcon`. The runtime lookup tries, in order: `AppContext.BaseDirectory\Assets\cuesplit.ico`, `AppContext.BaseDirectory\cuesplit.ico`, exe-dir variants. This matters because single-file publish extracts bundled content (keeping its relative `Assets\` path) to `%TEMP%\.net\CueSplit\<hash>\`, and `AppContext.BaseDirectory` points at the extraction root. Failure to load the icon is swallowed (cosmetic only).
 
 ---
 
@@ -364,6 +364,6 @@ Windows 10 1809+ / 11, x64. The published exe is fully self-contained — the .N
 
 ## 12. Appendix — stable identifiers
 
-**Automation IDs** (used by the smoke suite): `AppLink`, `OpenButton`, `ErrorBar`, `AlbumTitleText`, `OutputFolderBox`, `BrowseButton`, `NameTemplateBox`, `NameTemplateHint`, `NamePreviewText`, `PregapCombo`, `OverwriteCheck`, `VerifyCheck`, `BatchBar`, `BatchText`, `BatchClearButton`, `OpenOutputButton`, `CancelButton`, `SplitButton`, `SplitProgressBar`, `TracksList`, `StatusText`, `AppTitleBar`.
+**Automation IDs** (used by the smoke suite): `AppIconImage`, `AppLink`, `OpenButton`, `ErrorBar`, `AlbumTitleText`, `OutputFolderBox`, `BrowseButton`, `NameTemplateBox`, `NameTemplateHint`, `NamePreviewText`, `PregapCombo`, `OverwriteCheck`, `VerifyCheck`, `BatchBar`, `BatchText`, `BatchClearButton`, `OpenOutputButton`, `CancelButton`, `SplitButton`, `SplitProgressBar`, `TracksList`, `StatusText`, `AppTitleBar`.
 
 **Canonical tag keys**: `title`, `artist`, `album`, `album_artist`, `genre`, `date`, `track`, `comment`.

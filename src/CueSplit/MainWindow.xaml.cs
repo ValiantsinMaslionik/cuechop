@@ -62,6 +62,12 @@ public sealed partial class MainWindow : Window
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1080, 820));
     }
 
+    private void HeaderText_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        AppIconImage.Width = e.NewSize.Height;
+        AppIconImage.Height = e.NewSize.Height;
+    }
+
     private async void OpenButton_Click(object sender, RoutedEventArgs e)
     {
         if (_isSplitting)
