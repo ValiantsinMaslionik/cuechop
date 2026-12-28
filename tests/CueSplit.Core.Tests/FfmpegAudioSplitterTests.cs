@@ -390,6 +390,39 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         Assert.False(File.Exists(output));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("not-hex")]
+    [InlineData("\\n00000000: 960f\\n")]
+    public async Task ProbeAsync_ApeWithoutReadableExtradata_ThrowsClearError(string? extradataField)
+    {
+        string source = CreateApeSource("album.ape", compressionLevel: 2000);
+        var runner = new FakeProcessRunner().Respond(new ProcessResult(0, ProbeJsonApeExtradata(extradataField), string.Empty));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner, MacPath);
+
+        AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() => splitter.ProbeAsync(source));
+
+        Assert.Contains("could not determine the APE compression level", ex.Message);
+        Assert.Contains("will not guess the compression level", ex.Message);
+        Assert.Contains(source, ex.Message);
+        Assert.Single(runner.Requests);
+    }
+
+    [Fact]
+    public async Task ProbeAsync_ApeWithUnknownCompressionLevel_ThrowsClearError()
+    {
+        string source = CreateApeSource("album.ape", compressionLevel: 2000);
+        var runner = new FakeProcessRunner().Respond(
+            new ProcessResult(0, ProbeJson("ape", bitsPerRawSample: 16, compressionLevel: 900), string.Empty));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner, MacPath);
+
+        AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() => splitter.ProbeAsync(source));
+
+        Assert.Contains("could not determine the APE compression level", ex.Message);
+        Assert.Contains("will not guess the compression level", ex.Message);
+        Assert.Single(runner.Requests);
+    }
+
     [Fact]
     public async Task ProbeAsync_UnknownCodec_ThrowsUnsupportedCodecError()
     {
@@ -1446,6 +1479,25 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             AlbumPerformer: "Miles Davis",
             Genre: "Jazz",
             Date: "1959");
+
+    private static string ProbeJsonApeExtradata(string? extradata)
+    {
+        string extradataField = extradata is null ? string.Empty : $",\n      \"extradata\": \"{extradata}\"";
+        return $$"""
+        {
+          "streams": [
+            {
+              "codec_name": "ape",
+              "sample_rate": "44100",
+              "channels": 2,
+              "bits_per_raw_sample": "16"{{extradataField}},
+              "duration": "100.000000"
+            }
+          ],
+          "format": { "duration": "100.000000" }
+        }
+        """;
+    }
 
     private static string ProbeJson(string codec, int bitsPerRawSample = 0, int compressionLevel = 2000)
     {

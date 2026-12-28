@@ -9,20 +9,22 @@ namespace CueSplit.Core.Audio;
 /// </summary>
 internal static class ApeExtradata
 {
-    private const int DefaultCompressionLevel = 2000;
-
-    public static int ParseCompressionLevel(string? extradata)
+    public static bool TryParseCompressionLevel(string? extradata, out int compressionLevel)
     {
-        if (TryParseHexDump(extradata, out byte[] bytes) && bytes.Length >= 4)
+        compressionLevel = 0;
+        if (!TryParseHexDump(extradata, out byte[] bytes) || bytes.Length < 4)
         {
-            int level = bytes[2] | (bytes[3] << 8);
-            if (level is 1000 or 2000 or 3000 or 4000 or 5000)
-            {
-                return level;
-            }
+            return false;
         }
 
-        return DefaultCompressionLevel;
+        int level = bytes[2] | (bytes[3] << 8);
+        if (level is not (1000 or 2000 or 3000 or 4000 or 5000))
+        {
+            return false;
+        }
+
+        compressionLevel = level;
+        return true;
     }
 
     private static bool TryParseHexDump(string? text, out byte[] bytes)

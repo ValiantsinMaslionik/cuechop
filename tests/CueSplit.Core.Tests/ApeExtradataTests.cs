@@ -10,11 +10,12 @@ public sealed class ApeExtradataTests
     [InlineData("960f b80b 0000", 3000)]
     [InlineData("960f a00f 0000", 4000)]
     [InlineData("960f 8813 0000", 5000)]
-    public void ParseCompressionLevel_FfprobeHexDump_ReturnsLevel(string groups, int expected)
+    public void TryParseCompressionLevel_FfprobeHexDump_ReturnsLevel(string groups, int expected)
     {
         string extradata = $"\n00000000: {groups}                           ......\n";
 
-        Assert.Equal(expected, ApeExtradata.ParseCompressionLevel(extradata));
+        Assert.True(ApeExtradata.TryParseCompressionLevel(extradata, out int level));
+        Assert.Equal(expected, level);
     }
 
     [Theory]
@@ -25,8 +26,8 @@ public sealed class ApeExtradataTests
     [InlineData("\n00000000: 960f\n")]
     [InlineData("\n00000000: 960f 8403 0000                           ......\n")]
     [InlineData("\n00000000: 96gg d007 0000                           ......\n")]
-    public void ParseCompressionLevel_MissingMalformedOrUnknown_FallsBackToNormal(string? extradata)
+    public void TryParseCompressionLevel_MissingMalformedOrUnknown_ReturnsFalse(string? extradata)
     {
-        Assert.Equal(2000, ApeExtradata.ParseCompressionLevel(extradata));
+        Assert.False(ApeExtradata.TryParseCompressionLevel(extradata, out _));
     }
 }

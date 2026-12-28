@@ -187,7 +187,12 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
             if (string.Equals(codec, ApeCodec, StringComparison.OrdinalIgnoreCase))
             {
                 EnsureApeBitDepthKnown(fullPath, bitsPerSample);
-                apeCompressionLevel = ApeExtradata.ParseCompressionLevel(GetString(stream, "extradata"));
+                if (!ApeExtradata.TryParseCompressionLevel(GetString(stream, "extradata"), out apeCompressionLevel))
+                {
+                    throw new AudioSplitException(
+                        $"Cannot split '{fullPath}': could not determine the APE compression level from ffprobe's stream extradata. " +
+                        "CueSplit will not guess the compression level; update ffmpeg/ffprobe or convert the file to FLAC or WAV and try again.");
+                }
             }
 
             double durationSeconds = GetDurationSeconds(root, stream);
