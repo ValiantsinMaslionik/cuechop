@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace CueSplit.Core.Audio.Ffmpeg;
 
 /// <summary>Result of a completed child process run.</summary>
@@ -19,4 +21,17 @@ public interface IProcessRunner
         IReadOnlyList<string> arguments,
         Action<string>? onStandardOutputLine,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Same as <see cref="RunAsync(string, IReadOnlyList{string}, Action{string}?, CancellationToken)"/>
+    /// but overrides the default UTF-8 decoding of the redirected stdout/stderr streams with
+    /// <paramref name="outputEncoding"/>.
+    /// </summary>
+    Task<ProcessResult> RunAsync(
+        string fileName,
+        IReadOnlyList<string> arguments,
+        Action<string>? onStandardOutputLine,
+        Encoding? outputEncoding,
+        CancellationToken cancellationToken) =>
+        RunAsync(fileName, arguments, onStandardOutputLine, cancellationToken);
 }

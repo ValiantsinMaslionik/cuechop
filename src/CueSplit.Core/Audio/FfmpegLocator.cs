@@ -1,4 +1,3 @@
-using System.Runtime.Versioning;
 using Microsoft.Win32;
 
 namespace CueSplit.Core.Audio;
@@ -22,29 +21,12 @@ public static class FfmpegLocator
         string? machinePath = null;
         if (OperatingSystem.IsWindows())
         {
-            userPath = ReadRegistryPath(Registry.CurrentUser, "Environment");
-            machinePath = ReadRegistryPath(Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Control\Session Manager\Environment");
+            userPath = ExecutableLocator.ReadRegistryPath(Registry.CurrentUser, "Environment");
+            machinePath = ExecutableLocator.ReadRegistryPath(Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Control\Session Manager\Environment");
         }
 
-        string combinedPath = CombinePathEntries(Environment.GetEnvironmentVariable("PATH"), userPath, machinePath);
+        string combinedPath = ExecutableLocator.CombinePathEntries(Environment.GetEnvironmentVariable("PATH"), userPath, machinePath);
         return Locate(AppContext.BaseDirectory, combinedPath);
-    }
-
-    private static string CombinePathEntries(params string?[] paths) =>
-        string.Join(';', paths.Where(p => !string.IsNullOrWhiteSpace(p)));
-
-    [SupportedOSPlatform("windows")]
-    private static string? ReadRegistryPath(RegistryKey root, string subKey)
-    {
-        try
-        {
-            using RegistryKey? key = root.OpenSubKey(subKey);
-            return key?.GetValue("Path") as string;
-        }
-        catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or IOException)
-        {
-            return null;
-        }
     }
 
     /// <summary>
@@ -60,80 +42,29 @@ public static class FfmpegLocator
             directories.Add(appDirectory);
         }
 
-        if (!string.IsNullOrWhiteSpace(pathEnvironment))
-        {
-            foreach (string rawEntry in pathEnvironment.Split(';', StringSplitOptions.RemoveEmptyEntries))
-            {
-                string entry = rawEntry.Trim().Trim('"').Trim();
-                if (entry.Length > 0)
-                {
-                    directories.Add(entry);
-                }
-            }
-        }
+        directories.AddRange(ExecutableLocator.SplitPathEntries(pathEnvironment));
 
         foreach (string directory in directories)
         {
-            string? fullDirectory = NormalizeDirectory(directory);
+            string? fullDirectory = ExecutableLocator.NormalizeDirectory(directory);
             if (fullDirectory is null)
             {
                 continue;
             }
 
-            string? ffmpeg = FindTool(fullDirectory, FfmpegFileName);
+            string? ffmpeg = ExecutableLocator.FindFile(fullDirectory, FfmpegFileName);
             if (ffmpeg is null)
             {
                 continue;
             }
 
-            string? ffprobe = FindTool(fullDirectory, FfprobeFileName);
+            string? ffprobe = ExecutableLocator.FindFile(fullDirectory, FfprobeFileName);
             if (ffprobe is null)
             {
                 continue;
             }
 
             return new FfmpegTools(ffmpeg, ffprobe);
-        }
-
-        return null;
-    }
-
-    private static string? NormalizeDirectory(string directory)
-    {
-        try
-        {
-            string fullPath = Path.GetFullPath(directory);
-            return Directory.Exists(fullPath) ? fullPath : null;
-        }
-        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException or System.Security.SecurityException)
-        {
-            return null;
-        }
-    }
-
-    private static string? FindTool(string directory, string fileName)
-    {
-        try
-        {
-            string direct = Path.Combine(directory, fileName);
-            if (File.Exists(direct))
-            {
-                return direct;
-            }
-
-            // File.Exists is case-insensitive on Windows, but enumerate explicitly so casing
-            // differences are also handled on case-sensitive file systems.
-            foreach (string file in Directory.EnumerateFiles(directory))
-            {
-                if (string.Equals(Path.GetFileName(file), fileName, StringComparison.OrdinalIgnoreCase))
-                {
-                    return file;
-                }
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
-        {
-            // Unreadable directory: behave as if the tools were not there.
         }
 
         return null;

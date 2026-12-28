@@ -1,14 +1,17 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
 
 permissions:
   contents: read
 
-# Post-merge check: build and run the unit tests only. The WinUI smoke suite
-# runs in the PR check workflow.
+# Post-merge check: Release build + unit tests only. Backend integration tests
+# (ffmpeg/Monkey's Audio) and the WinUI smoke suite run in the PR check workflow,
+# which installs those tools. workflow_dispatch allows running this workflow on
+# any branch to verify it before merging.
 jobs:
   unit-tests:
     name: Unit tests
@@ -24,15 +27,12 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      # The ffmpeg backend integration tests run only when ffmpeg/ffprobe are
-      # discoverable; FfmpegLocator also reads the machine PATH from the
-      # registry, so a stale process PATH still finds the chocolatey install.
-      - name: Install ffmpeg (for backend integration tests)
-        shell: powershell
-        run: choco install ffmpeg -y --no-progress
-
       - name: Build (Release)
         run: dotnet build CueSplit.slnx -c Release
 
+      # Integration test classes are marked [Trait("Category", "Integration")];
+      # they need ffmpeg/ffprobe and Monkey's Audio (MAC.exe) and simply return
+      # early when those tools are missing, so exclude them here. They run only
+      # in the PR check workflow where the tools are installed.
       - name: Unit tests (Release)
-        run: dotnet test CueSplit.slnx -c Release --no-build
+        run: dotnet test CueSplit.slnx -c Release --no-build --filter "Category!=Integration"

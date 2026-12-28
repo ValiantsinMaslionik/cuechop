@@ -848,7 +848,36 @@ public class PcmAudioSplitterTests : IDisposable
             _splitter.SplitAsync(source, output, TimeSpan.Zero, null, Metadata, progress: progress, cancellationToken: cts.Token));
 
         Assert.False(File.Exists(output));
+        Assert.Empty(Directory.EnumerateFiles(_dir, ".cuesplit-*.tmp*"));
         Assert.Equal(sourceBytes, File.ReadAllBytes(source));
+    }
+
+    [Fact]
+    public async Task Split_Cancellation_KeepsPreExistingOutput()
+    {
+        const int sampleRate = 8000;
+        const int frames = 200_000;
+        byte[] pcm = MakePattern(frames * 4, seed: 61);
+        string source = TempPath("cancel-existing.wav");
+        File.WriteAllBytes(source, BuildWav(pcm, channels: 2, sampleRate, bitsPerSample: 16));
+        string output = TempPath("cancel-existing-out.wav");
+        byte[] previous = [0xDE, 0xAD, 0xBE, 0xEF];
+        File.WriteAllBytes(output, previous);
+
+        using CancellationTokenSource cts = new();
+        SyncProgress progress = new(value =>
+        {
+            if (value.Stage == TrackProgressStage.Splitting && value.Fraction > 0)
+            {
+                cts.Cancel();
+            }
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            _splitter.SplitAsync(source, output, TimeSpan.Zero, null, Metadata, progress: progress, cancellationToken: cts.Token));
+
+        Assert.Equal(previous, File.ReadAllBytes(output));
+        Assert.Empty(Directory.EnumerateFiles(_dir, ".cuesplit-*.tmp*"));
     }
 
     [Fact]

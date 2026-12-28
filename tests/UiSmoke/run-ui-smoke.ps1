@@ -19,6 +19,8 @@
         4. Batch: several cue paths opened at once (command line) and split in one go.
         5. ffmpeg formats (when available): FLAC re-encode shows the Verifying… status and is
            verified sample-exact, MP3 stream copy unverified.
+        6. APE format (when Monkey's Audio is installed): lossless re-encode with MAC.exe shows
+           verified sample-exact statuses.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
@@ -33,6 +35,20 @@ $AE = [System.Windows.Automation.AutomationElement]
 $ffmpeg = Join-Path $FfmpegDir 'ffmpeg.exe'
 $ffprobe = Join-Path $FfmpegDir 'ffprobe.exe'
 $hasFfmpeg = (Test-Path $ffmpeg) -and (Test-Path $ffprobe)
+
+$macCandidates = @()
+$cmdMac = Get-Command MAC.exe -ErrorAction SilentlyContinue
+if ($cmdMac) { $macCandidates += $cmdMac.Source }
+$programFiles = [Environment]::GetFolderPath('ProgramFiles')
+$programFilesX86 = [Environment]::GetFolderPath('ProgramFilesX86')
+if ($programFiles) {
+    $macCandidates += (Join-Path $programFiles "Monkey's Audio x64\MAC.exe")
+    $macCandidates += (Join-Path $programFiles "Monkey's Audio\MAC.exe")
+}
+if ($programFilesX86) {
+    $macCandidates += (Join-Path $programFilesX86 "Monkey's Audio\MAC.exe")
+}
+$macPath = $macCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 
 $script:Launched = New-Object System.Collections.Generic.List[int]
 
@@ -235,6 +251,21 @@ function Invoke-Ffmpeg([string[]]$Arguments) {
     $err = $p.StandardError.ReadToEnd()
     $p.WaitForExit()
     if ($p.ExitCode -ne 0) { throw "ffmpeg failed: $err" }
+}
+
+function Invoke-Mac([string[]]$Arguments) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $macPath
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardError = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.CreateNoWindow = $true
+    $psi.Arguments = $Arguments -join ' '
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $null = $p.StandardOutput.ReadToEnd()
+    $null = $p.StandardError.ReadToEnd()
+    $p.WaitForExit()
+    if ($p.ExitCode -ne 0) { throw "MAC.exe failed ($($p.ExitCode))" }
 }
 
 # ---------- scenario 1: single cue ----------
@@ -649,6 +680,57 @@ FILE "album.mp3" MP3
     }
 }
 
+# ---------- scenario 6: APE format ----------
+
+function Scenario-ApeFormat([string]$root) {
+    if (-not $hasFfmpeg) {
+        Write-Output "--- Scenario 6 skipped: ffmpeg not found in $FfmpegDir ---"
+        return
+    }
+    if (-not $macPath) {
+        Write-Output "--- Scenario 6 skipped: Monkey's Audio (MAC.exe) not found ---"
+        return
+    }
+
+    New-Item -ItemType Directory $root | Out-Null
+    $wav = Join-Path $root 'tone.wav'
+    Invoke-Ffmpeg @('-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
+        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
+        '-f', 'lavfi', '-i', 'sine=frequency=880:duration=1',
+        '-filter_complex', '[0:a][1:a]concat=n=2:v=0:a=1',
+        '-ar', '44100', '-ac', '2', '-c:a', 'pcm_s16le', $wav)
+    $ape = Join-Path $root 'album.ape'
+    Invoke-Mac @("`"$wav`"", "`"$ape`"", '-c2000')
+
+    $cue = Join-Path $root 'album.cue'
+    @'
+TITLE "Ape Album"
+FILE "album.ape" APE
+  TRACK 01 AUDIO
+    TITLE "Low Tone"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "High Tone"
+    INDEX 01 00:01:00
+'@ | Set-Content -Encoding utf8 $cue
+
+    Write-Output "--- Scenario 6: APE format ---"
+    $proc = Start-App @("`"$cue`"")
+    try {
+        $split = Find-ById $proc.Id 'SplitButton' 60
+        $null = Wait-Until { $split.Current.IsEnabled } 30 'Split enabled'
+        Invoke-Element $split
+        Wait-SplitDone $proc.Id 2 $root '*.ape'
+        Wait-Statuses $proc.Id 'Done ✓' 2
+        $apes = @(Get-ChildItem $root -Filter '*.ape' | Where-Object { $_.Name -ne 'album.ape' })
+        if ($apes.Count -ne 2) { throw "Expected 2 APE outputs, got $($apes.Count)" }
+        Write-Output "PASS APE tracks verified sample-exact (Done ✓)"
+    }
+    finally {
+        Stop-App $proc
+    }
+}
+
 # ---------- main ----------
 
 try {
@@ -663,6 +745,7 @@ try {
     Scenario-MultiFile (Join-Path $WorkDir 'multifile')
     Scenario-Batch (Join-Path $WorkDir 'batch')
     Scenario-FfmpegFormats (Join-Path $WorkDir 'ffmpeg')
+    Scenario-ApeFormat (Join-Path $WorkDir 'ape')
 
     Write-Output "ALL UI SMOKE CHECKS PASSED"
 }
