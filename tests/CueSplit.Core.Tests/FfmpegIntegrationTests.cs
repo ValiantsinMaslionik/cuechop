@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CueSplit.Core.Audio;
 using CueSplit.Core.Audio.Ffmpeg;
 
@@ -525,6 +526,52 @@ public sealed class FfmpegIntegrationTests : IDisposable
         return path;
     }
 
+    [Fact]
+    public async Task Ape_FfprobeWithoutOrMalformedExtradata_StopsPreFlightWithExplanation()
+    {
+        FfmpegTools? tools = FfmpegLocator.Locate();
+        string? macPath = MacLocator.Locate();
+        if (tools is null || macPath is null)
+        {
+            return;
+        }
+
+        string sourceWav = Path.Combine(_root, "tone-ape-extradata.wav");
+        string sourceApe = Path.Combine(_root, "album-ape-extradata.ape");
+        GenerateToneWav(tools, sourceWav);
+        RunMac(macPath, sourceWav, sourceApe);
+        string cuePath = WriteCue(
+            "ape-extradata.cue",
+            """
+            FILE "album-ape-extradata.ape" APE
+              TRACK 01 AUDIO
+                TITLE "Only Track"
+                INDEX 01 00:00:00
+            """);
+
+        Action<JsonObject>[] transforms =
+        [
+            // Older ffprobe without -show_data extradata support.
+            stream => stream.Remove("extradata"),
+            // Future ffprobe with a different extradata format.
+            stream => stream["extradata"] = "future-format",
+        ];
+
+        for (int i = 0; i < transforms.Length; i++)
+        {
+            string outDir = Path.Combine(_root, "out-ape-extradata-" + i);
+            var runner = new ExtradataTransformRunner(tools.FfprobePath, transforms[i]);
+            var splitter = new FfmpegAudioSplitter(tools, runner, macPath);
+
+            AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() =>
+                new SplitService([splitter]).SplitAsync(cuePath, new SplitOptions(outDir)));
+
+            Assert.Contains("could not determine the APE compression level", ex.Message);
+            Assert.Contains("will not guess the compression level", ex.Message);
+            Assert.False(Directory.Exists(outDir));
+        }
+    }
+
     private static async Task<int> ProbeApeCompressionLevelAsync(FfmpegTools tools, string macPath, string path)
     {
         AudioSourceInfo info = await new FfmpegAudioSplitter(tools, new SystemProcessRunner(), macPath).ProbeAsync(path);
@@ -656,6 +703,39 @@ public sealed class FfmpegIntegrationTests : IDisposable
         process.WaitForExit();
         Assert.True(process.ExitCode == 0, $"ffprobe failed ({process.ExitCode}): {stderr}");
         return stdout;
+    }
+
+    private sealed class ExtradataTransformRunner(string ffprobePath, Action<JsonObject> transform) : IProcessRunner
+    {
+        private readonly SystemProcessRunner _inner = new();
+
+        public Task<ProcessResult> RunAsync(
+            string fileName,
+            IReadOnlyList<string> arguments,
+            Action<string>? onStandardOutputLine,
+            CancellationToken cancellationToken) =>
+            RunAsync(fileName, arguments, onStandardOutputLine, outputEncoding: null, cancellationToken: cancellationToken);
+
+        public async Task<ProcessResult> RunAsync(
+            string fileName,
+            IReadOnlyList<string> arguments,
+            Action<string>? onStandardOutputLine,
+            Encoding? outputEncoding,
+            CancellationToken cancellationToken)
+        {
+            ProcessResult result = await _inner
+                .RunAsync(fileName, arguments, onStandardOutputLine, outputEncoding, cancellationToken)
+                .ConfigureAwait(false);
+            if (!string.Equals(fileName, ffprobePath, StringComparison.OrdinalIgnoreCase) || result.ExitCode != 0)
+            {
+                return result;
+            }
+
+            JsonObject root = JsonNode.Parse(result.StandardOutput)!.AsObject();
+            JsonObject stream = root["streams"]![0]!.AsObject();
+            transform(stream);
+            return result with { StandardOutput = root.ToJsonString() };
+        }
     }
 
     private static Process Start(string fileName, IEnumerable<string> arguments, Encoding? encoding = null)
