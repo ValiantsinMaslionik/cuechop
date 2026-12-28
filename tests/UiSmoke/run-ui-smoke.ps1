@@ -12,22 +12,18 @@
 
     Scenarios:
         1. Single cue: default output folder is the cue's own directory, custom name template with
-           live preview, per-track "Done ✓" verification statuses, Open folder button, recent files
-           list across a restart, and Clear recent files.
+           live preview, per-track "Done ✓" verification statuses, and Open folder button.
         2. Pregap modes: the same cue split in all three pregap modes, checking the exact output
            durations (sample-accurate PCM).
         3. Multi-FILE cue: one cue sheet referencing two source files, both split correctly.
         4. Batch: several cue paths opened at once (command line) and split in one go.
         5. ffmpeg formats (when available): FLAC re-encode verified sample-exact, MP3 stream copy
            unverified.
-
-    The script backs up and restores %LOCALAPPDATA%\CueSplit\recent.txt around itself.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
     [string]$WorkDir = (Join-Path $env:TEMP ('cuesplit-ui-smoke-' + [Guid]::NewGuid().ToString('N'))),
-    [string]$FfmpegDir = 'd:\apps\ffmpeg-9.1-full_build\bin',
-    [string]$RecentStore = (Join-Path $env:LOCALAPPDATA 'CueSplit\recent.txt')
+    [string]$FfmpegDir = 'd:\apps\ffmpeg-9.1-full_build\bin'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -323,33 +319,6 @@ FILE "album.wav" WAVE
     finally {
         Stop-App $proc
     }
-
-    # Recent files across a restart + clear.
-    $proc2 = Start-App @()
-    try {
-        $null = Find-ById $proc2.Id 'OpenButton' 60
-        $recent = Find-ById $proc2.Id 'RecentButton' 10
-        $null = Wait-Until { $recent.Current.IsEnabled } 10 'Recent enabled after restart'
-        Invoke-Element $recent
-        $item = Find-ById $proc2.Id 'RecentItem0' 10
-        if ($item.Current.Name -notlike '*album.cue*') { throw "Recent item unexpected: $($item.Current.Name)" }
-        Invoke-Element $item
-        $split2 = Find-ById $proc2.Id 'SplitButton' 30
-        $null = Wait-Until { $split2.Current.IsEnabled } 30 'cue opened from recent'
-        $album = Find-ById $proc2.Id 'AlbumTitleText' 10
-        if ($album.Current.Name -ne 'Polish Album') { throw "Album title after recent open: $($album.Current.Name)" }
-        Write-Output "PASS opened cue from recent: $($album.Current.Name)"
-
-        $recent = Find-ById $proc2.Id 'RecentButton' 10
-        Invoke-Element $recent
-        $clear = Find-ById $proc2.Id 'RecentClearItem' 10
-        Invoke-Element $clear
-        $null = Wait-Until { -not $recent.Current.IsEnabled } 10 'Recent disabled after clear'
-        Write-Output "PASS clear recent files disables Recent"
-    }
-    finally {
-        Stop-App $proc2
-    }
 }
 
 # ---------- scenario 2: pregap modes ----------
@@ -600,11 +569,6 @@ FILE "album.mp3" MP3
 
 # ---------- main ----------
 
-$backup = $null
-$hadStore = Test-Path $RecentStore
-if ($hadStore) { $backup = [IO.File]::ReadAllBytes($RecentStore) }
-Remove-Item $RecentStore -Force -ErrorAction SilentlyContinue
-
 try {
     if (-not (Test-Path $Exe)) { throw "CueSplit.exe not found: $Exe" }
     New-Item -ItemType Directory $WorkDir | Out-Null
@@ -631,15 +595,5 @@ finally {
             try { $_.Document.Folder.Self.Path -like "$WorkDir*" } catch { $false }
         } | ForEach-Object { try { $_.Quit() } catch { } }
     } catch { }
-    if ($null -ne $backup) {
-        New-Item -ItemType Directory -Force (Split-Path $RecentStore) | Out-Null
-        [IO.File]::WriteAllBytes($RecentStore, $backup)
-    } else {
-        Remove-Item $RecentStore -Force -ErrorAction SilentlyContinue
-        if (-not $hadStore) {
-            $dir = Split-Path $RecentStore
-            if ((Test-Path $dir) -and -not (Get-ChildItem $dir -Force)) { Remove-Item $dir -Force -ErrorAction SilentlyContinue }
-        }
-    }
     Remove-Item -Recurse -Force $WorkDir -ErrorAction SilentlyContinue
 }

@@ -41,33 +41,17 @@
                            TextTrimming="CharacterEllipsis" />
             </StackPanel>
 
-            <StackPanel Grid.Column="1"
-                        Orientation="Horizontal"
-                        Spacing="8"
-                        VerticalAlignment="Center">
-                <DropDownButton x:Name="RecentButton"
-                                Padding="14,8"
-                                VerticalAlignment="Center"
-                                ToolTipService.ToolTip="Open a recently used cue sheet">
-                    <DropDownButton.Flyout>
-                        <MenuFlyout x:Name="RecentMenu" Opening="RecentMenu_Opening" />
-                    </DropDownButton.Flyout>
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon Glyph="&#xE81C;" FontSize="16" />
-                        <TextBlock Text="Recent" />
-                    </StackPanel>
-                </DropDownButton>
-                <Button x:Name="OpenButton"
-                        Padding="16,8"
-                        VerticalAlignment="Center"
-                        Style="{StaticResource AccentButtonStyle}"
-                        Click="OpenButton_Click">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon Glyph="&#xE8E5;" FontSize="16" />
-                        <TextBlock Text="Open .cue sheet" />
-                    </StackPanel>
-                </Button>
-            </StackPanel>
+            <Button x:Name="OpenButton"
+                    Grid.Column="1"
+                    Padding="16,8"
+                    VerticalAlignment="Center"
+                    Style="{StaticResource AccentButtonStyle}"
+                    Click="OpenButton_Click">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <FontIcon Glyph="&#xE8E5;" FontSize="16" />
+                    <TextBlock Text="Open .cue sheet" />
+                </StackPanel>
+            </Button>
         </Grid>
 
         <!-- Error banner -->

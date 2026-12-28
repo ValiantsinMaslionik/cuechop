@@ -38,7 +38,6 @@ CueSplit is a Windows desktop app that splits a single-file audio album (FLAC, W
 │  Cue model & parser    CueParser, CueSheet, CueFile, CueTrack  │
 │  Planning & naming     SplitPlanner, TrackFileNameBuilder      │
 │  Orchestration         SplitService, SplitOptions, SplitResult │
-│  UI support            RecentFiles (persisted recent list)     │
 │  Audio backends        IAudioSplitter, PCM + ffmpeg backends   │
 └──────────────────────────────┬────────────────────────────────┘
                                │ tested by
@@ -67,7 +66,6 @@ CueSplit.slnx
 │   │   PregapHandling.cs, TrackFileNameBuilder.cs  # planning & naming
 │   ├── SplitService.cs, SplitOptions.cs, SplitProgress.cs,
 │   │   SplitResult.cs                              # orchestration
-│   ├── RecentFiles.cs                              # persisted recent list
 │   └── Audio/
 │       ├── IAudioSplitter.cs, AudioSourceInfo.cs, TrackMetadata.cs,
 │       │   AudioSplitException.cs, AudioTags.cs
@@ -215,14 +213,6 @@ public interface IAudioSplitter
 
 Canonical keys: `title`, `artist`, `album`, `album_artist`, `genre`, `date`, `track`, `comment`. `NormalizeKey` strips whitespace/`_`/`-`, lowercases, and maps variants (`author`/`performer`→artist, `year`→date, `albumartist`→album_artist, `tracknumber`→track, `description`→comment). `AddIfMissing` deduplicates with "first wins". Text decoding is UTF-8 with Latin-1 fallback for legacy values.
 
-### 4.6 Recent files — `RecentFiles`
-
-Ordered, de-duplicated list of recently opened cue paths (max 8 by default), persisted one path per line at `%LOCALAPPDATA%\CueSplit\recent.txt`.
-
-- `Add` moves/inserts at the front, keeps the original casing, prunes nonexistent paths, truncates to the max.
-- `Load` skips blank/invalid/duplicate/nonexistent lines and swallows unreadable stores (a broken file never stops the app).
-- `Save` writes UTF-8 without BOM to a `.tmp` file, then `File.Move(overwrite: true)` (atomic-ish), creating the directory if needed.
-
 ---
 
 ## 5. App design (WinUI 3)
@@ -231,7 +221,7 @@ Ordered, de-duplicated list of recently opened cue paths (max 8 by default), per
 
 `MainWindow` is a single window with a custom `TitleBar` (`ExtendsContentIntoTitleBar` + `SetTitleBar(AppTitleBar)`), a `MicaBackdrop`, and these areas:
 
-1. **Header** — `Open .cue sheet` (accent button, multi-select picker), `Recent` `DropDownButton` (flyout built in code on `Opening`).
+1. **Header** — `Open .cue sheet` (accent button, multi-select picker).
 2. **Error banner** — `ErrorBar` `InfoBar` for parse/pre-flight errors (1-based line number for parse failures).
 3. **Empty state** / **Loaded state** (mutually exclusive grids).
 4. **Loaded state**:
@@ -246,16 +236,16 @@ Ordered, de-duplicated list of recently opened cue paths (max 8 by default), per
 |---|---|
 | Empty | no cue loaded |
 | Loaded | successful `LoadSheet` |
-| Splitting | `StartSplitAsync`/`StartBatchSplitAsync` (`SetBusy(true)` disables Open/Browse/template/combo/checkboxes/recent; shows Cancel) |
+| Splitting | `StartSplitAsync`/`StartBatchSplitAsync` (`SetBusy(true)` disables Open/Browse/template/combo/checkboxes; shows Cancel) |
 | Done / Partial / Failed / Cancelled | split result or exception |
 
 Track statuses: `Queued`, `Starting…`, `Splitting…`, `Done ✓` (verified), `Done` (unverified/skipped), `Failed`, `Cancelled`, `Not written`, `Data track — skipped`.
 
 ### 5.2 Inputs & the batch queue
 
-- Opening: file picker (multi-select), drag & drop (multiple `.cue` files, or the first dropped file), command line (`CueSplit.exe a.cue b.cue …`), or the Recent menu. All flow through `OpenCueSheets(paths)`.
+- Opening: file picker (multi-select), drag & drop (multiple `.cue` files, or the first dropped file), or command line (`CueSplit.exe a.cue b.cue …`). All flow through `OpenCueSheets(paths)`.
 - `OpenCueSheets` loads the first sheet (`LoadSheet`), queues the rest in `_batchQueue`, and shows `BatchBar` ("N more cue sheets are queued — each splits into its own folder next to its cue", with `Clear queue`). A single-cue open clears the queue.
-- `LoadSheet` parses, repopulates the track list, resets per-run UI (only when not busy), updates the name preview, and adds the path to recents.
+- `LoadSheet` parses, repopulates the track list, resets per-run UI (only when not busy), and updates the name preview.
 - **Batch split** (`StartBatchSplitAsync`): iterates the queue, `LoadSheet`s each cue, splits into that cue's own directory with the shared pregap/template/overwrite/verify settings, reports combined progress (`(sheetIndex + OverallFraction) / sheetCount`) and per-sheet statuses, and summarizes failures. `Open folder` is only offered after single-sheet runs (a batch has many folders).
 
 ### 5.3 Name template preview
@@ -264,7 +254,7 @@ Track statuses: `Queued`, `Starting…`, `Splitting…`, `Done ✓` (verified), 
 
 ### 5.4 Settings persistence
 
-Only the recent list is persisted today, at `%LOCALAPPDATA%\CueSplit\recent.txt` (format in §4.6). Future persisted settings (e.g. the name template) should live in the same folder, e.g. `settings.txt`.
+No settings are persisted today. Future persisted settings (e.g. the name template) should live in `%LOCALAPPDATA%\CueSplit`, e.g. `settings.txt`.
 
 ### 5.5 Threading & async model
 
@@ -290,7 +280,7 @@ Only the recent list is persisted today, at `%LOCALAPPDATA%\CueSplit\recent.txt`
 
 ### 6.1 Single split
 
-1. `OpenCueSheet(path)` → `LoadSheet`: `CueParser.ParseFile` → track list UI → default output dir (cue's directory) → `UpdateNamePreview` → `AddRecent`.
+1. `OpenCueSheet(path)` → `LoadSheet`: `CueParser.ParseFile` → track list UI → default output dir (cue's directory) → `UpdateNamePreview`.
 2. User edits options → `UpdateNamePreview` recomputes the preview.
 3. `Split` → `StartSplitAsync`: build `SplitOptions` (output dir, pregap, template, overwrite, verify) → `BuildSplitters()` (PCM first, ffmpeg when located) → `Task.Run(service.SplitAsync(...))`.
 4. `SplitService` runs the phases in §4.3; progress updates track statuses and the bar; per-track results become `Done ✓`/`Done`/`Failed`.
@@ -312,7 +302,7 @@ Write track → (PCM) re-read payload & compare bytes against source range, or (
 - **Per-track (recorded, run continues):** any exception during a single track's write or verification → `SplitTrackResult(Succeeded: false, Error)`. Cancellation is the only per-track exception that propagates.
 - **Cleanup:** backends delete partial outputs on failure/cancellation (best-effort).
 - **Protected inputs:** the source files and the cue sheet can never be output paths (case-insensitive full-path comparison in `SplitService`; the PCM/ffmpeg backends also refuse `output == source`).
-- **UI degradation:** recent-list I/O, icon loading, and Explorer launch failures are caught and surfaced non-fatally.
+- **UI degradation:** icon loading and Explorer launch failures are caught and surfaced non-fatally.
 
 ---
 
@@ -342,9 +332,9 @@ Windows 10 1809+ / 11, x64. The published exe is fully self-contained — the .N
 
 ## 9. Testing strategy
 
-- **Unit tests** (`tests/CueSplit.Core.Tests`, 306 tests, 0 warnings): per-component classes — `CueParserTests` (encodings, quoting, multi-`FILE`, `INDEX 00/01`, duplicates/backwards/invalid times), `CueTimeTests`, `SplitPlannerTests` (all pregap modes, collisions, extensions), `TrackFileNameBuilderTests` (tokens, sanitization, reserved names, length cap), `SplitServiceTests` (fake splitter: happy path, metadata, progress, per-track failures, cancellation, pre-flight errors, verification flags), `PcmAudioSplitterTests` (WAV PCM/float/extensible, AIFF/AIFC, odd padding, tags, verification), `FfmpegAudioSplitterTests` (argument construction, progress parsing, codec strategy, error handling, verification logic), `FfmpegLocatorTests`, `RecentFilesTests`.
+- **Unit tests** (`tests/CueSplit.Core.Tests`, 306 tests, 0 warnings): per-component classes — `CueParserTests` (encodings, quoting, multi-`FILE`, `INDEX 00/01`, duplicates/backwards/invalid times), `CueTimeTests`, `SplitPlannerTests` (all pregap modes, collisions, extensions), `TrackFileNameBuilderTests` (tokens, sanitization, reserved names, length cap), `SplitServiceTests` (fake splitter: happy path, metadata, progress, per-track failures, cancellation, pre-flight errors, verification flags), `PcmAudioSplitterTests` (WAV PCM/float/extensible, AIFF/AIFC, odd padding, tags, verification), `FfmpegAudioSplitterTests` (argument construction, progress parsing, codec strategy, error handling, verification logic), `FfmpegLocatorTests`.
 - **Integration tests** (`FfmpegIntegrationTests`): real ffmpeg end-to-end through `SplitService` (FLAC sample-exact + verify, MP3 stream copy, mismatch detection). Every test returns immediately when `FfmpegLocator.Locate()` is `null`, so the suite stays green on machines without ffmpeg.
-- **UI smoke suite** (`tests/UiSmoke/run-ui-smoke.ps1`): PowerShell UI Automation driving the real app (`System.Windows.Automation`, elements located by `AutomationId`). Scenarios: single cue (default output folder = cue dir, template + preview, `Done ✓` statuses, Open folder, recents across restart, clear recents), all three pregap modes with exact duration checks (RIFF-chunk parsing — app-written WAVs have a `LIST INFO` chunk before `data`), multi-`FILE` sheets, batch splitting (banner, per-cue outputs, completion status), FLAC verified vs MP3 unverified. The script backs up/restores `%LOCALAPPDATA%\CueSplit\recent.txt` and deletes its temp work dir.
+- **UI smoke suite** (`tests/UiSmoke/run-ui-smoke.ps1`): PowerShell UI Automation driving the real app (`System.Windows.Automation`, elements located by `AutomationId`). Scenarios: single cue (default output folder = cue dir, template + preview, `Done ✓` statuses, Open folder), all three pregap modes with exact duration checks (RIFF-chunk parsing — app-written WAVs have a `LIST INFO` chunk before `data`), multi-`FILE` sheets, batch splitting (banner, per-cue outputs, completion status), FLAC verified vs MP3 unverified. The script deletes its temp work dir.
   - Gotcha: the `.ps1` must stay **UTF-8 with BOM** — Windows PowerShell 5.1 otherwise misreads the non-ASCII `✓`/`—` characters.
 - The smoke suite should be run against each publish target after packaging changes (Debug for fast iteration, then the published single exe).
 
@@ -357,7 +347,6 @@ Windows 10 1809+ / 11, x64. The published exe is fully self-contained — the .N
 - **4 GiB limit** on RIFF/WAVE and AIFF outputs; RF64 is routed to ffmpeg.
 - **PREGAP/POSTGAP commands are parsed but not applied** (they describe silence absent from the source; only `INDEX 00` audio is split by pregap mode).
 - **Batch output folders are fixed**: each queued sheet writes next to its own cue; a per-sheet override does not exist yet.
-- **Recent list prunes missing files** on load/add — a temporarily unplugged drive drops its entries.
 - **Track numbers 1–99**, `INDEX` 0–99, times in whole CD frames (1/75 s).
 - **Verification adds work**: PCM verification re-reads the output; lossless ffmpeg verification runs two extra decode passes. Users can uncheck "Verify sample-exact cuts".
 
@@ -368,13 +357,13 @@ Windows 10 1809+ / 11, x64. The published exe is fully self-contained — the .N
 - **New audio backend**: implement `IAudioSplitter`, add it to `BuildSplitters()` in `MainWindow` (and to `SplitServiceTests` fixtures). Keep `CanHandle` cheap and content-based; keep "source never modified" and partial-output cleanup.
 - **New compressed codec**: add to `ReencodeCodecs` (lossless, sample-accurate) or `CopyCodecs` (frame-oriented) in `FfmpegAudioSplitter`; extend `SplitPlanner.MapFileType` if the cue `FILE` type should map to an extension.
 - **New name-template token**: extend `TryExpandToken` in `TrackFileNameBuilder`; keep unknown tokens literal and sanitization last. Update the hint text in `MainWindow` and tests.
-- **New persisted setting** (e.g. name template, output dir, overwrite): add a store next to `RecentFiles` in `%LOCALAPPDATA%\CueSplit`; follow the same robust-load/atomic-save pattern; add a checkbox/field in the options card, wire it into `SplitOptions` at `StartSplitAsync`/`StartBatchSplitAsync`.
+- **New persisted setting** (e.g. name template, output dir, overwrite): add a store in `%LOCALAPPDATA%\CueSplit` following a robust-load/atomic-save pattern; add a checkbox/field in the options card, wire it into `SplitOptions` at `StartSplitAsync`/`StartBatchSplitAsync`.
 - **Batch improvements**: per-sheet output override, a queued-sheets list, per-sheet failure retry. The queue model (`_batchQueue` + `UpdateBatchBanner` + `StartBatchSplitAsync`) is the place to extend.
 - **Verification for frame formats**: compare durations/lengths within the known ±1-frame tolerance (currently skipped entirely).
 - **New UI automation coverage**: add a scenario function to `tests/UiSmoke/run-ui-smoke.ps1`; new interactive controls must have stable `AutomationId`s (`x:Name` is enough for most WinUI controls).
 
 ## 12. Appendix — stable identifiers
 
-**Automation IDs** (used by the smoke suite): `OpenButton`, `RecentButton` (+ flyout items `RecentItem{i}`, `RecentClearItem`), `ErrorBar`, `AlbumTitleText`, `OutputFolderBox`, `BrowseButton`, `NameTemplateBox`, `NameTemplateHint`, `NamePreviewText`, `PregapCombo`, `OverwriteCheck`, `VerifyCheck`, `BatchBar`, `BatchText`, `BatchClearButton`, `OpenOutputButton`, `CancelButton`, `SplitButton`, `SplitProgressBar`, `TracksList`, `StatusText`, `AppTitleBar`.
+**Automation IDs** (used by the smoke suite): `OpenButton`, `ErrorBar`, `AlbumTitleText`, `OutputFolderBox`, `BrowseButton`, `NameTemplateBox`, `NameTemplateHint`, `NamePreviewText`, `PregapCombo`, `OverwriteCheck`, `VerifyCheck`, `BatchBar`, `BatchText`, `BatchClearButton`, `OpenOutputButton`, `CancelButton`, `SplitButton`, `SplitProgressBar`, `TracksList`, `StatusText`, `AppTitleBar`.
 
 **Canonical tag keys**: `title`, `artist`, `album`, `album_artist`, `genre`, `date`, `track`, `comment`.
