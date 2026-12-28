@@ -262,6 +262,24 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         Assert.DoesNotContain("\n", ex.Message);
     }
 
+    [Theory]
+    [InlineData("Unrecognized option 'show_data'.")]
+    [InlineData("Failed to set value '-of' for option 'show_data': Option not found")]
+    [InlineData("Option 'show_data' not found")]
+    public async Task ProbeAsync_LegacyFfprobeRejectingShowData_ThrowsUpdateFfmpegMessage(string stderr)
+    {
+        string source = CreateSource();
+        var runner = new FakeProcessRunner().Respond(new ProcessResult(1, string.Empty, stderr));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner);
+
+        AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() => splitter.ProbeAsync(source));
+
+        Assert.Contains("legacy ffmpeg/ffprobe versions are not supported", ex.Message);
+        Assert.Contains("Update ffmpeg to a supported version", ex.Message);
+        Assert.Contains(source, ex.Message);
+        Assert.Single(runner.Requests);
+    }
+
     [Fact]
     public async Task ProbeAsync_InvalidJson_ThrowsAudioSplitException()
     {

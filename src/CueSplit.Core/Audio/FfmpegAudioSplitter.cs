@@ -142,6 +142,13 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
 
         if (result.ExitCode != 0)
         {
+            if (IsUnsupportedFfprobeOptionError(result.StandardError))
+            {
+                throw new AudioSplitException(
+                    $"Cannot read '{fullPath}': legacy ffmpeg/ffprobe versions are not supported (the '-show_data' option is missing). " +
+                    "Update ffmpeg to a supported version and try again.");
+            }
+
             throw new AudioSplitException(
                 $"ffprobe failed to read '{fullPath}' (exit code {result.ExitCode}){FormatStderrSuffix(result.StandardError)}");
         }
@@ -777,6 +784,18 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
 
     private static string FormatSeconds(TimeSpan value) =>
         value.TotalSeconds.ToString("0.000000", CultureInfo.InvariantCulture);
+
+    private static bool IsUnsupportedFfprobeOptionError(string? stderr)
+    {
+        if (string.IsNullOrEmpty(stderr) || !stderr.Contains("show_data", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return stderr.Contains("option", StringComparison.OrdinalIgnoreCase)
+            || stderr.Contains("unrecognized", StringComparison.OrdinalIgnoreCase)
+            || stderr.Contains("unknown", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static string FormatStderrSuffix(string? stderr)
     {

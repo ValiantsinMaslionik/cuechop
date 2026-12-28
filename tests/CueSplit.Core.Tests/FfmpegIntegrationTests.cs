@@ -549,25 +549,26 @@ public sealed class FfmpegIntegrationTests : IDisposable
                 INDEX 01 00:00:00
             """);
 
-        Action<JsonObject>[] transforms =
+        (IProcessRunner Runner, string ExpectedMessage, string AdditionalMessage)[] cases =
         [
             // Older ffprobe without -show_data extradata support.
-            stream => stream.Remove("extradata"),
+            (new FfprobeResponseRunner(tools.FfprobePath, stream => stream.Remove("extradata")), "could not determine the APE compression level", "will not guess the compression level"),
             // Future ffprobe with a different extradata format.
-            stream => stream["extradata"] = "future-format",
+            (new FfprobeResponseRunner(tools.FfprobePath, stream => stream["extradata"] = "future-format"), "could not determine the APE compression level", "will not guess the compression level"),
+            // Legacy ffprobe that does not recognise -show_data at all.
+            (new FfprobeResponseRunner(tools.FfprobePath, rejectShowData: true), "legacy ffmpeg/ffprobe versions are not supported", "Update ffmpeg to a supported version"),
         ];
 
-        for (int i = 0; i < transforms.Length; i++)
+        for (int i = 0; i < cases.Length; i++)
         {
             string outDir = Path.Combine(_root, "out-ape-extradata-" + i);
-            var runner = new ExtradataTransformRunner(tools.FfprobePath, transforms[i]);
-            var splitter = new FfmpegAudioSplitter(tools, runner, macPath);
+            var splitter = new FfmpegAudioSplitter(tools, cases[i].Runner, macPath);
 
             AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() =>
                 new SplitService([splitter]).SplitAsync(cuePath, new SplitOptions(outDir)));
 
-            Assert.Contains("could not determine the APE compression level", ex.Message);
-            Assert.Contains("will not guess the compression level", ex.Message);
+            Assert.Contains(cases[i].ExpectedMessage, ex.Message);
+            Assert.Contains(cases[i].AdditionalMessage, ex.Message);
             Assert.False(Directory.Exists(outDir));
         }
     }
@@ -705,7 +706,7 @@ public sealed class FfmpegIntegrationTests : IDisposable
         return stdout;
     }
 
-    private sealed class ExtradataTransformRunner(string ffprobePath, Action<JsonObject> transform) : IProcessRunner
+    private sealed class FfprobeResponseRunner(string ffprobePath, Action<JsonObject>? transform = null, bool rejectShowData = false) : IProcessRunner
     {
         private readonly SystemProcessRunner _inner = new();
 
@@ -723,10 +724,18 @@ public sealed class FfmpegIntegrationTests : IDisposable
             Encoding? outputEncoding,
             CancellationToken cancellationToken)
         {
+            bool isFfprobe = string.Equals(fileName, ffprobePath, StringComparison.OrdinalIgnoreCase);
+            if (isFfprobe
+                && rejectShowData
+                && arguments.Any(argument => string.Equals(argument, "-show_data", StringComparison.OrdinalIgnoreCase)))
+            {
+                return new ProcessResult(1, string.Empty, "Unrecognized option 'show_data'.");
+            }
+
             ProcessResult result = await _inner
                 .RunAsync(fileName, arguments, onStandardOutputLine, outputEncoding, cancellationToken)
                 .ConfigureAwait(false);
-            if (!string.Equals(fileName, ffprobePath, StringComparison.OrdinalIgnoreCase) || result.ExitCode != 0)
+            if (!isFfprobe || transform is null || result.ExitCode != 0)
             {
                 return result;
             }
