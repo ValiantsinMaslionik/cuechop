@@ -12,7 +12,9 @@ cuesplit is a free, open-source cue sheet splitter for Windows 10 and 11. It rea
 
 ## Download
 
-Every published build is available as a GitHub Release tagged `vYYMM.NN`. Open the [Releases page](https://github.com/ValiantsinMaslionik/cuesplit/releases/latest), choose the latest release, and download the `CueSplit-YYMM.NN-win-x64.zip` asset. The archive contains a single self-contained `CueSplit.exe` — extract it anywhere and run it; no installer or .NET runtime is needed.
+Every published build is available as a GitHub Release tagged `vYYMM.NN`. Open the [Releases page](https://github.com/ValiantsinMaslionik/cuesplit/releases/latest), choose the latest release, and download the `CueSplit-YYMM.NN-win-x64.zip` asset. The archive contains a single self-contained `CueSplit.exe` — extract it anywhere and run it; no installer or .NET runtime is needed. Each release page lists the zip's SHA-256 checksum.
+
+Windows SmartScreen may warn that the app is unrecognized until download reputation builds. Verify the SHA-256 checksum, then either right-click `CueSplit.exe` → **Properties** → check **Unblock** → **OK**, or run `Unblock-File .\CueSplit.exe` in PowerShell.
 
 You can also download the latest release from the command line with the [GitHub CLI](https://cli.github.com):
 
@@ -26,6 +28,17 @@ gh release download --repo ValiantsinMaslionik/cuesplit --pattern "CueSplit-*-wi
 - Compressed formats (FLAC, MP3, AAC, Opus, APE, …) need [ffmpeg](https://ffmpeg.org) installed on your machine; the app finds it automatically. Plain WAV/AIFF albums work without it.
 
 Split FLAC, WAV, AIFF, MP3, AAC, Opus, ALAC, WavPack, TTA, and APE albums on Windows — free and open source (GPLv3).
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- **Committers and reviewers:** [Valiantsin Maslionik](https://github.com/ValiantsinMaslionik)
+- **Approvers:** [Valiantsin Maslionik](https://github.com/ValiantsinMaslionik)
+
+Release builds of `CueSplit.exe` are built from this repository by the `Publish` GitHub Actions workflow on GitHub-hosted runners and signed through SignPath; each signing request is approved manually by the maintainer. The private key is held in SignPath's HSM. See [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md) for the build process and setup details.
+
+**Privacy policy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
 
 ## License
 

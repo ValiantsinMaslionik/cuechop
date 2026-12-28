@@ -56,6 +56,50 @@ jobs:
           -p:BuildNumber=${{ steps.version.outputs.build }}
           -p:InformationalVersion=${{ steps.version.outputs.build }}
 
+      # Free OSS signing through SignPath Foundation (see docs/CODE_SIGNING.md). These steps
+      # run once the SignPath repository variables/secrets are configured; only main-branch
+      # releases are signed. Without them the release is still published, unsigned.
+      - name: Upload unsigned exe for signing
+        id: upload-unsigned
+        if: ${{ github.ref == 'refs/heads/main' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: CueSplit-unsigned
+          path: src/CueSplit/bin/publish/win-x64/CueSplit.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign exe with SignPath
+        id: signpath
+        if: steps.upload-unsigned.outcome == 'success'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: default
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1200
+          output-artifact-directory: src/CueSplit/bin/publish/signed
+
+      # Swap in the signed exe, verify its Authenticode signature, and repack the release
+      # zip so the attached archive contains the signed executable.
+      - name: Verify signature and refresh release zip
+        if: steps.signpath.outcome == 'success'
+        shell: pwsh
+        run: |
+          $exe = 'src/CueSplit/bin/publish/win-x64/CueSplit.exe'
+          Copy-Item 'src/CueSplit/bin/publish/signed/CueSplit.exe' $exe -Force
+          $signature = Get-AuthenticodeSignature $exe
+          if ($signature.Status -ne 'Valid') {
+            throw "CueSplit.exe signature is not valid: $($signature.Status) $($signature.StatusMessage)"
+          }
+          Write-Host "Signed by $($signature.SignerCertificate.Subject)"
+          $build = '${{ steps.version.outputs.build }}'
+          Compress-Archive -Path $exe -DestinationPath "src/CueSplit/bin/publish/CueSplit-$build-win-x64.zip" -Force
+
       - name: Upload zip (contains the single CueSplit.exe)
         uses: actions/upload-artifact@v7
         with:
@@ -64,24 +108,55 @@ jobs:
 
       # Publish the build as a GitHub Release, tagged v<build>, with the zip attached.
       # Release notes list only app changes (commits touching src/ since the previous
-      # release tag); repository, docs, CI, and test-only commits are left out.
+      # release tag), the zip SHA-256, first-run unblock instructions, and the code
+      # signing policy.
       - name: Create GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $build = '${{ steps.version.outputs.build }}'
+          $zip = "src/CueSplit/bin/publish/CueSplit-$build-win-x64.zip"
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
           $prev = git describe --tags --abbrev=0 --match 'v*' 2>$null
           if ($LASTEXITCODE -ne 0) { $prev = $null }
           $range = if ($prev) { "$prev..HEAD" } else { 'HEAD' }
-          $notes = (git log --no-merges --pretty=format:'- %s' $range -- src) -join "`n"
-          if ([string]::IsNullOrWhiteSpace($notes)) {
-            $notes = '- No app changes in this build.'
+          $changes = (git log --no-merges --pretty=format:'- %s' $range -- src) -join "`n"
+          if ([string]::IsNullOrWhiteSpace($changes)) {
+            $changes = '- No app changes in this build.'
           }
+          $signatureStatus = if ('${{ steps.signpath.outcome }}' -eq 'success') {
+            'Signed with the SignPath Foundation certificate.'
+          } else {
+            'Not code-signed yet (SignPath Foundation onboarding pending).'
+          }
+          $notes = @'
+          ## Changes
+
+          {{CHANGES}}
+
+          ## Download
+
+          `CueSplit-{{BUILD}}-win-x64.zip` contains the single self-contained `CueSplit.exe` — extract it and run; no installer or .NET runtime is needed.
+
+          SHA-256 (zip): `{{HASH}}`
+
+          ## First run
+
+          Windows SmartScreen may warn that the app is unrecognized until download reputation builds. Verify the SHA-256 checksum above, then either:
+
+          - right-click `CueSplit.exe` → Properties → check **Unblock** → OK, or
+          - run `Unblock-File .\CueSplit.exe` in PowerShell.
+
+          ## Code signing policy
+
+          Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). {{SIGNATURE}} See the [code signing policy](https://github.com/ValiantsinMaslionik/cuesplit/blob/main/docs/CODE_SIGNING.md).
+          '@
+          $notes = $notes.Replace('{{CHANGES}}', $changes).Replace('{{BUILD}}', $build).Replace('{{HASH}}', $hash).Replace('{{SIGNATURE}}', $signatureStatus)
           $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           Set-Content $notesFile $notes -Encoding utf8
           gh release create "v$build" `
-            "src/CueSplit/bin/publish/CueSplit-$build-win-x64.zip" `
+            $zip `
             --repo "$env:GITHUB_REPOSITORY" `
             --target "$env:GITHUB_SHA" `
             --title "CueSplit $build" `
