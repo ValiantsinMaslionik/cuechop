@@ -313,6 +313,13 @@ FILE "album.wav" WAVE
         if ($toggle.Current.ToggleState -ne 'On') { throw "VerifyCheck should be checked by default" }
         Write-Output "PASS VerifyCheck checked by default"
 
+        $outRect = $outBox.Current.BoundingRectangle
+        $overwrite = Find-ById $proc.Id 'OverwriteCheck' 10
+        if ([Math]::Abs($overwrite.Current.BoundingRectangle.X - $outRect.X) -gt 1) {
+            throw "Checkboxes start at X=$($overwrite.Current.BoundingRectangle.X), expected the text box left edge X=$($outRect.X)"
+        }
+        Write-Output "PASS checkboxes align with the text boxes above"
+
         if (Find-ByIdOrNull $proc.Id 'NamePreviewText') {
             throw "The 'First file ...' example label should be removed"
         }
@@ -321,7 +328,6 @@ FILE "album.wav" WAVE
         $browse = Find-ById $proc.Id 'BrowseButton' 10
         $tpl = Find-ById $proc.Id 'NameTemplateBox' 10
         $apply = Find-ById $proc.Id 'ApplyTemplateButton' 10
-        $outRect = $outBox.Current.BoundingRectangle
         $tplRect = $tpl.Current.BoundingRectangle
         $browseRect = $browse.Current.BoundingRectangle
         $applyRect = $apply.Current.BoundingRectangle
