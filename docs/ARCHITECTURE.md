@@ -80,7 +80,9 @@ CueSplit.slnx
 │   └── Properties/PublishProfiles/Standard-win-x64.pubxml
 ├── tests/CueSplit.Core.Tests/          # xUnit, per-component classes
 ├── tests/UiSmoke/run-ui-smoke.ps1      # UI Automation smoke suite
+├── .signpath/artifact-configurations/default.xml  # SignPath signing config
 ├── docs/ARCHITECTURE.md                # this document
+├── docs/CODE_SIGNING.md                # code signing policy + SignPath setup
 ├── README.md, AGENTS.md
 ```
 
@@ -326,6 +328,8 @@ Write track → backend reports `Verifying` (UI status column shows `Verifying�
 ### 8.3 Versioning
 
 Build number format **`YYMM.NN`**: last two digits of the year, two-digit month, sequential build counter within the month (starts at 01). The manually triggered **Publish** workflow computes `NN` as the number of successful non-PR-check workflow runs created this month + 1 (merge builds and previous publishes; failed runs and PR checks never consume numbers) and publishes with `-p:Version=YY.MM.NN -p:InformationalVersion=YYMM.NN -p:BuildNumber=YYMM.NN`; `IncludeSourceRevisionInInformationalVersion=false` keeps `ProductVersion` exactly `YYMM.NN` (no `+commit` suffix). The zip and the uploaded artifact are named `CueSplit-YYMM.NN-win-x64`. Local publishes default `BuildNumber=$(Version)` (1.0.0).
+
+**Release signing**: on `main`, when the SignPath repository variables are configured (`SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG` plus secret `SIGNPATH_API_TOKEN`), the workflow uploads the exe as a workflow artifact, signs it with SignPath (`default` artifact configuration in `.signpath/artifact-configurations/default.xml`, policy in `docs/CODE_SIGNING.md`), verifies the Authenticode signature with `Get-AuthenticodeSignature`, and repacks the zip around the signed exe. Without those variables the release is published unsigned. **Release notes** always include app changes, the zip's SHA-256, first-run SmartScreen/`Unblock-File` instructions, the code signing policy link, and whether the build was signed.
 
 ### 8.4 Supported platforms / runtime
 
