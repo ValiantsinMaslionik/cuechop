@@ -298,6 +298,14 @@ FILE "album.wav" WAVE
         }
         Write-Output "PASS track list columns aligned"
 
+        $texts = Get-Texts $proc.Id
+        foreach ($expectedStart in @('00:00:00', '00:01:00')) {
+            if (-not ($texts | Where-Object { $_ -eq $expectedStart })) {
+                throw "Track start '$expectedStart' not shown in mm:ss:ff format"
+            }
+        }
+        Write-Output "PASS track start times formatted mm:ss:ff"
+
         # Default output folder is the cue's own directory.
         $outBox = Find-ById $proc.Id 'OutputFolderBox' 10
         if ((Get-ElementValue $outBox).TrimEnd('\') -ne $root.TrimEnd('\')) {

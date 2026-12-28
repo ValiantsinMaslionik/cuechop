@@ -227,7 +227,7 @@ Canonical keys: `title`, `artist`, `album`, `album_artist`, `genre`, `date`, `tr
 4. **Loaded state**:
    - Album card: title, performer, track count, source file names.
    - **Options card**: output folder (read-only box + `Change…`), name template (`NameTemplateBox` + token hint + live `NamePreviewText`), pregap `ComboBox`, `OverwriteCheck`, `VerifyCheck`, `BatchBar` (batch queue banner with `Clear queue`), progress bar, and the `OpenOutputButton`/`Cancel`/`Split` buttons.
-   - **Track list**: `ListView` with a `DataTemplate` (number, title, performer, source file, status, start time); the number, source-file, status, and start-time columns have fixed widths so every row lines up.
+   - **Track list**: `ListView` with a `DataTemplate` (number, title, performer, source file, status, start time); the number, source-file, status, and start-time columns have fixed widths so every row lines up, and start times always show `mm:ss:ff` with leading zeros.
 5. **Status bar** — `StatusText`.
 
 **State machine (per sheet)**

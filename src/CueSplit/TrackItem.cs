@@ -56,10 +56,8 @@ public sealed class TrackItem : INotifyPropertyChanged
 
         string performer = track.Performer ?? sheet.Performer ?? string.Empty;
 
-        // Show whole seconds as "m:ss" and keep the sub-second CD frame when present ("mm:ss:ff").
-        string startText = track.Start.Frames == 0
-            ? string.Create(CultureInfo.InvariantCulture, $"{track.Start.Minutes}:{track.Start.Seconds:00}")
-            : track.Start.ToString();
+        // Always show the full cue time ("mm:ss:ff") with leading zeros so rows stay aligned.
+        string startText = track.Start.ToString();
 
         return new TrackItem
         {
