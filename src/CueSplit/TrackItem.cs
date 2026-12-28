@@ -19,6 +19,9 @@ public sealed class TrackItem : INotifyPropertyChanged
 
     public required string Number { get; init; }
 
+    /// <summary>Shared column widths so every row follows the header's column sizes.</summary>
+    public required TrackListColumns Columns { get; init; }
+
     /// <summary>Planned output file name for the current name template.</summary>
     public string FileName
     {
@@ -59,7 +62,7 @@ public sealed class TrackItem : INotifyPropertyChanged
 
     public Visibility StatusVisibility => Status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
-    public static TrackItem From(CueTrack track, string sourceFile, string fileName)
+    public static TrackItem From(CueTrack track, string sourceFile, string fileName, TrackListColumns columns)
     {
         // Always show the full cue time ("mm:ss:ff") with leading zeros so rows stay aligned.
         string startText = track.Start.ToString();
@@ -69,6 +72,7 @@ public sealed class TrackItem : INotifyPropertyChanged
             TrackNumber = track.Number,
             IsAudio = track.IsAudio,
             Number = track.Number.ToString("00", CultureInfo.InvariantCulture),
+            Columns = columns,
             FileName = fileName,
             Start = startText,
             SourceFile = sourceFile,

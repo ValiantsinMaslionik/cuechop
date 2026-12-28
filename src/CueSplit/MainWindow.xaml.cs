@@ -4,6 +4,7 @@ using CueSplit.Core;
 using CueSplit.Core.Audio;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
@@ -21,6 +22,8 @@ public sealed partial class MainWindow : Window
     private string? _lastOutputDirectory;
     private CancellationTokenSource? _splitCts;
     private bool _isSplitting;
+
+    public TrackListColumns Columns { get; } = new();
 
     public MainWindow()
     {
@@ -66,6 +69,20 @@ public sealed partial class MainWindow : Window
     {
         AppIconImage.Width = e.NewSize.Height;
         AppIconImage.Height = e.NewSize.Height;
+    }
+
+    private void ColumnResizer_DragDelta(object sender, DragDeltaEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string column })
+        {
+            Columns.Resize(column, e.HorizontalChange);
+        }
+    }
+
+    private void TrackListHeader_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        double spacing = TrackListHeader.ColumnSpacing * 5;
+        Columns.SetAvailableWidth(e.NewSize.Width - TrackListHeader.Padding.Left - TrackListHeader.Padding.Right - spacing);
     }
 
     private async void OpenButton_Click(object sender, RoutedEventArgs e)
@@ -222,7 +239,7 @@ public sealed partial class MainWindow : Window
                 string title = string.IsNullOrWhiteSpace(track.Title)
                     ? $"Track {track.Number:00}"
                     : track.Title.Trim();
-                TrackItem item = TrackItem.From(track, file.Name, title);
+                TrackItem item = TrackItem.From(track, file.Name, title, Columns);
                 _tracks.Add(item);
 
                 // Add through Items rather than ItemsSource: CsWinRT's Native AOT support does not

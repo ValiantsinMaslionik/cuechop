@@ -230,7 +230,7 @@ Canonical keys: `title`, `artist`, `album`, `album_artist`, `genre`, `date`, `tr
 4. **Loaded state**:
    - Album card: title, performer, track count, source file names.
    - **Options card**: output folder (read-only box + `Change…`), name template (`NameTemplateBox` + token hint + `ApplyTemplateButton`, sharing the output row's column layout), `OverwriteCheck` and `VerifyCheck` (left-aligned with the text boxes above), `BatchBar` (batch queue banner with `Clear queue`), progress bar, and the `OpenOutputButton`/`Cancel`/`Split` buttons. The app always splits with `PregapHandling.RemoveGaps`.
-   - **Track list**: `ListView` with a `DataTemplate` (number, planned output file name from the current template, source file, status, start time); the number, source-file, status, and start-time columns have fixed widths so every row lines up, and start times always show `mm:ss:ff` with leading zeros.
+   - **Track list**: header row with `Number`, `File`, `Source`, `Status`, `Time` above a `ListView` whose row `DataTemplate` shows the matching cells (planned output file name from the current template). Column widths live in the shared `TrackListColumns` object; dragging a header resize grip updates the header and every row, and start times always show `mm:ss:ff` with leading zeros.
 5. **Status bar** — `StatusText`.
 
 **State machine (per sheet)**

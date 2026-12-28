@@ -303,6 +303,18 @@ FILE "album.wav" WAVE
         }
         Write-Output "PASS track list shows only planned file names"
 
+        $texts = Get-Texts $proc.Id
+        foreach ($header in @('Number', 'File', 'Source', 'Status', 'Time')) {
+            if (-not ($texts | Where-Object { $_ -eq $header })) {
+                throw "Track list column header '$header' not found"
+            }
+        }
+        $thumbCond = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Thumb)
+        $thumbs = 0
+        foreach ($w in Get-AppWindows $proc.Id) { $thumbs += $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $thumbCond).Count }
+        if ($thumbs -ne 5) { throw "Expected 5 column resize grips, got $thumbs" }
+        Write-Output "PASS track list column headers and resize grips shown"
+
         # Default output folder is the cue's own directory.
         $outBox = Find-ById $proc.Id 'OutputFolderBox' 10
         if ((Get-ElementValue $outBox).TrimEnd('\') -ne $root.TrimEnd('\')) {
