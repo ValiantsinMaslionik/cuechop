@@ -9,15 +9,26 @@ public sealed class SystemProcessRunner : IProcessRunner
 {
     private static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(5);
 
+    public Task<ProcessResult> RunAsync(
+        string fileName,
+        IReadOnlyList<string> arguments,
+        Action<string>? onStandardOutputLine,
+        CancellationToken cancellationToken) =>
+        RunAsync(fileName, arguments, onStandardOutputLine, cancellationToken, outputEncoding: null);
+
     public async Task<ProcessResult> RunAsync(
         string fileName,
         IReadOnlyList<string> arguments,
         Action<string>? onStandardOutputLine,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Encoding? outputEncoding)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
         ArgumentNullException.ThrowIfNull(arguments);
 
+        // ffmpeg and ffprobe always emit UTF-8 regardless of the Windows ANSI/OEM code page; callers
+        // override the encoding for tools that use another one (MAC.exe writes UTF-16LE).
+        Encoding encoding = outputEncoding ?? Encoding.UTF8;
         var startInfo = new ProcessStartInfo
         {
             FileName = fileName,
@@ -25,6 +36,8 @@ public sealed class SystemProcessRunner : IProcessRunner
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardOutputEncoding = encoding,
+            StandardErrorEncoding = encoding,
         };
 
         foreach (string argument in arguments)

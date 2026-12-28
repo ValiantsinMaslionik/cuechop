@@ -56,14 +56,33 @@ jobs:
         shell: powershell
         run: choco install ffmpeg -y --no-progress
 
+      # APE integration and UI smoke tests need MAC.exe from Monkey's Audio;
+      # the silent installer puts it in the default Program Files folder that
+      # MacLocator searches automatically.
+      - name: Install Monkey's Audio (for APE backend integration tests)
+        if: steps.changes.outputs.code == 'true'
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'monkeysaudio-x64.exe'
+          Invoke-WebRequest -Uri 'https://www.monkeysaudio.com/x64' -OutFile $installer
+          $process = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Monkey's Audio installer failed with exit code $($process.ExitCode)" }
+          $mac = Join-Path $env:ProgramFiles "Monkey's Audio x64\MAC.exe"
+          if (-not (Test-Path $mac)) { throw "Monkey's Audio install failed: $mac was not created" }
+          Write-Host "Installed Monkey's Audio: $mac"
+
       - name: Build (Release)
         if: steps.changes.outputs.code == 'true'
         run: dotnet build CueSplit.slnx -c Release
 
+      # Runs the full xUnit suite, including the real-ffmpeg and real-MAC.exe
+      # backend integration tests.
       - name: Test (Release)
         if: steps.changes.outputs.code == 'true'
         run: dotnet test CueSplit.slnx -c Release --no-build
 
+      # Includes the FLAC/MP3 ffmpeg scenarios and the APE scenario when
+      # Monkey's Audio is installed.
       - name: Run UI smoke tests
         if: steps.changes.outputs.code == 'true'
         shell: pwsh

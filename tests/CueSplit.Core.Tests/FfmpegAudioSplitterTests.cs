@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using CueSplit.Core.Audio;
 using CueSplit.Core.Audio.Ffmpeg;
@@ -8,6 +9,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
 {
     private const string FfmpegPath = @"C:\tools\ffmpeg.exe";
     private const string FfprobePath = @"C:\tools\ffprobe.exe";
+    private const string MacPath = @"C:\tools\MAC.exe";
 
     private readonly TempWorkspace _workspace = new();
 
@@ -303,6 +305,103 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         Assert.Empty(runner.Requests);
     }
 
+    [Theory]
+    [InlineData("tak")]
+    [InlineData("shorten")]
+    [InlineData("mp4als")]
+    [InlineData("musepack7")]
+    [InlineData("musepack8")]
+    public async Task ProbeAsync_CodecFfmpegCannotWrite_ThrowsClearErrorBeforeSplitting(string codec)
+    {
+        string source = CreateSource();
+        var runner = new FakeProcessRunner().Respond(new ProcessResult(0, ProbeJson(codec), string.Empty));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner);
+
+        AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() => splitter.ProbeAsync(source));
+
+        Assert.Contains($"cannot write it back", ex.Message);
+        Assert.Contains("Convert the file to FLAC or WAV first", ex.Message);
+        Assert.Contains(source, ex.Message);
+        Assert.Single(runner.Requests);
+    }
+
+    [Fact]
+    public async Task ProbeAsync_ApeWithoutMac_ThrowsClearInstallError()
+    {
+        string source = CreateApeSource("album.ape", compressionLevel: 2000);
+        var runner = new FakeProcessRunner().Respond(new ProcessResult(0, ProbeJson("ape", bitsPerRawSample: 16), string.Empty));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner);
+
+        AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() => splitter.ProbeAsync(source));
+
+        Assert.Contains("Monkey's Audio (MAC.exe)", ex.Message);
+        Assert.Contains("https://www.monkeysaudio.com/", ex.Message);
+        Assert.Contains(source, ex.Message);
+        Assert.Single(runner.Requests);
+    }
+
+    [Fact]
+    public async Task SplitAsync_ApeWithoutMac_FailsAtProbeWithoutLaunchingFfmpeg()
+    {
+        string source = CreateApeSource("album.ape", compressionLevel: 2000);
+        string output = OutputPath("track.ape");
+        var runner = new FakeProcessRunner().Respond(new ProcessResult(0, ProbeJson("ape", bitsPerRawSample: 16), string.Empty));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner);
+
+        AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() =>
+            splitter.SplitAsync(source, output, TimeSpan.Zero, null, CreateMetadata()));
+
+        Assert.Contains("Monkey's Audio (MAC.exe)", ex.Message);
+        Assert.Equal(FfprobePath, Assert.Single(runner.Requests).FileName);
+        Assert.False(File.Exists(output));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(32)]
+    public async Task ProbeAsync_ApeWithUnknownOrUnsupportedBitDepth_ThrowsAndStops(int bitsPerRawSample)
+    {
+        string source = CreateApeSource("album.ape", compressionLevel: 2000);
+        var runner = new FakeProcessRunner().Respond(new ProcessResult(0, ProbeJson("ape", bitsPerRawSample), string.Empty));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner, MacPath);
+
+        AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() => splitter.ProbeAsync(source));
+
+        Assert.Contains("APE bit depth is unknown or unsupported", ex.Message);
+        Assert.Contains("will not guess", ex.Message);
+        Assert.Contains(source, ex.Message);
+        Assert.Single(runner.Requests);
+    }
+
+    [Fact]
+    public async Task SplitAsync_ApeWithoutBitDepth_FailsAtProbeWithoutRunningSplit()
+    {
+        string source = CreateApeSource("album.ape", compressionLevel: 2000);
+        string output = OutputPath("track.ape");
+        var runner = new FakeProcessRunner().Respond(new ProcessResult(0, ProbeJson("ape"), string.Empty));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner, MacPath);
+
+        AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() =>
+            splitter.SplitAsync(source, output, TimeSpan.Zero, null, CreateMetadata()));
+
+        Assert.Contains("APE bit depth is unknown or unsupported", ex.Message);
+        Assert.Equal(FfprobePath, Assert.Single(runner.Requests).FileName);
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
+    public async Task ProbeAsync_UnknownCodec_ThrowsUnsupportedCodecError()
+    {
+        string source = CreateSource();
+        var runner = new FakeProcessRunner().Respond(new ProcessResult(0, ProbeJson("g723_1"), string.Empty));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner);
+
+        AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() => splitter.ProbeAsync(source));
+
+        Assert.Contains("Unsupported audio codec 'g723_1'", ex.Message);
+        Assert.Contains(source, ex.Message);
+    }
+
     [Fact]
     public async Task ProbeAsync_Cancellation_PropagatesWithoutWrapping()
     {
@@ -330,7 +429,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             Date: "1959");
         var runner = new FakeProcessRunner()
             .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
-            .Respond(new ProcessResult(0, string.Empty, string.Empty));
+            .RespondWithOutput(new ProcessResult(0, string.Empty, string.Empty));
         FfmpegAudioSplitter splitter = CreateSplitter(runner);
 
         await splitter.SplitAsync(
@@ -345,6 +444,8 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         Assert.Equal(FfprobePath, runner.Requests[0].FileName);
         ProcessRunRequest ffmpeg = runner.Requests[1];
         Assert.Equal(FfmpegPath, ffmpeg.FileName);
+        string stagedOutput = ffmpeg.Arguments[^1];
+        AssertStagedOutput(stagedOutput, output);
         string[] expected =
         [
             "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
@@ -362,9 +463,11 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             "-metadata", "genre=Jazz",
             "-progress", "pipe:1",
             "-nostats",
-            output,
+            stagedOutput,
         ];
         Assert.Equal<string>(expected, ffmpeg.Arguments);
+        Assert.True(File.Exists(output));
+        AssertNoStagedFiles();
     }
 
     [Theory]
@@ -381,8 +484,6 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
     [InlineData("eac3", "copy")]
     [InlineData("wmav1", "copy")]
     [InlineData("wmav2", "copy")]
-    [InlineData("ape", "copy")]
-    [InlineData("mpc", "copy")]
     public async Task SplitAsync_CodecStrategy_SelectsExpectedEncoderOrCopy(string codec, string expectedMode)
     {
         (IReadOnlyList<string> args, _) = await SplitAndCaptureAsync(codec, TimeSpan.Zero, null, CreateMetadata());
@@ -397,6 +498,365 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
     }
 
     [Fact]
+    public async Task SplitAsync_Ape_DecodesSegmentEncodesWithMacAndWritesApeTag()
+    {
+        string source = CreateApeSource("album.ape", compressionLevel: 2000);
+        string output = OutputPath("track.ape");
+        string? tempWavPath = null;
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("ape", bitsPerRawSample: 16), string.Empty))
+            .Respond(request =>
+            {
+                tempWavPath = request.Arguments[^1];
+                File.WriteAllBytes(tempWavPath, [0x00]);
+                return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+            })
+            .Respond(request =>
+            {
+                File.WriteAllBytes(request.Arguments[1], ApeHeaderBytes());
+                return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+            });
+        FfmpegAudioSplitter splitter = CreateSplitter(runner, MacPath);
+
+        bool verified = await splitter.SplitAsync(
+            source,
+            output,
+            TimeSpan.FromSeconds(12.5),
+            TimeSpan.FromSeconds(30),
+            CreateMetadata(),
+            verifyIntegrity: false);
+
+        Assert.False(verified);
+        Assert.Equal(3, runner.Requests.Count);
+        Assert.Equal(FfprobePath, runner.Requests[0].FileName);
+
+        ProcessRunRequest decode = runner.Requests[1];
+        Assert.Equal(FfmpegPath, decode.FileName);
+        string[] expectedDecode =
+        [
+            "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            "-ss", "12.500000",
+            "-t", "17.500000",
+            "-i", source,
+            "-map", "0:a:0",
+            "-c:a", "pcm_s16le",
+            "-f", "wav",
+            tempWavPath!,
+        ];
+        Assert.Equal<string>(expectedDecode, decode.Arguments);
+
+        ProcessRunRequest mac = runner.Requests[2];
+        Assert.Equal(MacPath, mac.FileName);
+        string stagedOutputPath = mac.Arguments[1];
+        AssertStagedOutput(stagedOutputPath, output);
+        string[] expectedMac = [tempWavPath!, stagedOutputPath, "-c2000"];
+        Assert.Equal<string>(expectedMac, mac.Arguments);
+        Assert.Equal(Encoding.Unicode, mac.OutputEncoding);
+
+        Assert.True(File.Exists(output));
+        Assert.False(File.Exists(stagedOutputPath));
+        AssertNoStagedFiles();
+        Assert.False(File.Exists(tempWavPath));
+        byte[] written = File.ReadAllBytes(output);
+        Assert.Equal("MAC "u8.ToArray(), written[..4]);
+        string writtenText = Encoding.UTF8.GetString(written);
+        Assert.Contains("APETAGEX", writtenText);
+        Assert.Contains("Blue in Green", writtenText);
+    }
+
+    [Fact]
+    public async Task IProcessRunner_FiveArgumentOverload_FallsBackToFourArgumentImplementation()
+    {
+        var runner = new FourArgumentProcessRunner();
+        IProcessRunner processRunner = runner;
+
+        ProcessResult result = await processRunner.RunAsync(
+            "tool.exe",
+            ["arg"],
+            onStandardOutputLine: null,
+            CancellationToken.None,
+            Encoding.Unicode);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(["arg"], runner.Arguments);
+    }
+
+    [Fact]
+    public async Task SplitAsync_Ape_PreservesSourceCompressionLevel()
+    {
+        string source = CreateApeSource("album.ape", compressionLevel: 4000);
+        string output = OutputPath("track.ape");
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("ape", bitsPerRawSample: 16), string.Empty))
+            .Respond(new ProcessResult(0, string.Empty, string.Empty))
+            .Respond(request =>
+            {
+                int level = int.Parse(request.Arguments[^1][2..], System.Globalization.CultureInfo.InvariantCulture);
+                File.WriteAllBytes(request.Arguments[1], ApeHeaderBytes(level));
+                return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+            });
+        FfmpegAudioSplitter splitter = CreateSplitter(runner, MacPath);
+
+        await splitter.SplitAsync(source, output, TimeSpan.Zero, null, CreateMetadata(), verifyIntegrity: false);
+
+        ProcessRunRequest mac = runner.Requests[2];
+        string stagedOutputPath = mac.Arguments[1];
+        AssertStagedOutput(stagedOutputPath, output);
+        string[] expectedMac = [runner.Requests[1].Arguments[^1], stagedOutputPath, "-c4000"];
+        Assert.Equal<string>(expectedMac, mac.Arguments);
+        Assert.Equal(4000, ApeHeader.ReadCompressionLevel(output));
+        AssertNoStagedFiles();
+    }
+
+    [Fact]
+    public async Task SplitAsync_Ape24Bit_DecodesAndVerifiesWithPcmS24Le()
+    {
+        string source = CreateApeSource("album.ape", compressionLevel: 2000);
+        string output = OutputPath("track.ape");
+        byte[] payload = BuildPattern(44100 * 6, seed: 5);
+        List<string> tempPaths = [];
+        string? decodeTempPath = null;
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("ape", bitsPerRawSample: 24), string.Empty))
+            .Respond(request =>
+            {
+                decodeTempPath = request.Arguments[^1];
+                File.WriteAllBytes(decodeTempPath, [0x00]);
+                return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+            })
+            .Respond(request =>
+            {
+                File.WriteAllBytes(request.Arguments[1], ApeHeaderBytes());
+                return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+            })
+            .Respond(request => DecodeResponse(request, tempPaths, payload))
+            .Respond(request => DecodeResponse(request, tempPaths, payload));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner, MacPath);
+
+        bool verified = await splitter.SplitAsync(source, output, TimeSpan.Zero, TimeSpan.FromSeconds(2), CreateMetadata());
+
+        Assert.True(verified);
+        Assert.Equal(5, runner.Requests.Count);
+        foreach (ProcessRunRequest decode in new[] { runner.Requests[1], runner.Requests[3], runner.Requests[4] })
+        {
+            Assert.Equal("pcm_s24le", decode.Arguments[IndexOf(decode.Arguments, "-c:a") + 1]);
+        }
+
+        Assert.True(File.Exists(output));
+        AssertNoStagedFiles();
+        Assert.False(File.Exists(decodeTempPath));
+        Assert.Equal(2, tempPaths.Count);
+        Assert.All(tempPaths, path => Assert.False(File.Exists(path)));
+    }
+
+    [Fact]
+    public async Task SplitAsync_Ape_DecodeFailure_ThrowsAndCleansUp()
+    {
+        string source = CreateApeSource("album.ape", compressionLevel: 2000);
+        string output = OutputPath("track.ape");
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("ape", bitsPerRawSample: 16), string.Empty))
+            .Respond(new ProcessResult(1, string.Empty, "bad ape data"));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner, MacPath);
+
+        AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() =>
+            splitter.SplitAsync(source, output, TimeSpan.Zero, null, CreateMetadata()));
+
+        Assert.Contains("Failed to decode the APE source", ex.Message);
+        Assert.Contains("bad ape data", ex.Message);
+        Assert.Equal(2, runner.Requests.Count);
+        Assert.False(File.Exists(output));
+        AssertNoStagedFiles();
+    }
+
+    [Fact]
+    public async Task SplitAsync_Ape_MacFailure_DeletesStagedOutputAndThrowsWithStderr()
+    {
+        string source = CreateApeSource("album.ape", compressionLevel: 2000);
+        string output = OutputPath("track.ape");
+        string? tempWavPath = null;
+        string? stagedOutputPath = null;
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("ape", bitsPerRawSample: 16), string.Empty))
+            .Respond(request =>
+            {
+                tempWavPath = request.Arguments[^1];
+                File.WriteAllBytes(tempWavPath, [0x00]);
+                return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+            })
+            .Respond(request =>
+            {
+                stagedOutputPath = request.Arguments[1];
+                File.WriteAllBytes(stagedOutputPath, [0x01]);
+                return Task.FromResult(new ProcessResult(127, string.Empty, $"Cannot open '{stagedOutputPath}'"));
+            });
+        FfmpegAudioSplitter splitter = CreateSplitter(runner, MacPath);
+
+        AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() =>
+            splitter.SplitAsync(source, output, TimeSpan.Zero, null, CreateMetadata()));
+
+        Assert.Contains("Monkey's Audio failed to encode", ex.Message);
+        Assert.Contains("exit code 127", ex.Message);
+        Assert.Contains($"Cannot open '{output}'", ex.Message);
+        Assert.DoesNotContain(".cuesplit-", ex.Message);
+        Assert.False(File.Exists(output));
+        Assert.False(File.Exists(stagedOutputPath!));
+        Assert.False(File.Exists(tempWavPath!));
+        AssertNoStagedFiles();
+    }
+
+    [Fact]
+    public async Task SplitAsync_Ape_MacStartFailure_WrapsInAudioSplitExceptionAndCleansUp()
+    {
+        string source = CreateApeSource("album.ape", compressionLevel: 2000);
+        string output = OutputPath("track.ape");
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("ape", bitsPerRawSample: 16), string.Empty))
+            .Respond(new ProcessResult(0, string.Empty, string.Empty))
+            .RespondThrowing(new InvalidOperationException("no such file"));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner, MacPath);
+
+        AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() =>
+            splitter.SplitAsync(source, output, TimeSpan.Zero, null, CreateMetadata()));
+
+        Assert.Contains("Failed to run Monkey's Audio", ex.Message);
+        Assert.Contains("no such file", ex.Message);
+        Assert.IsType<InvalidOperationException>(ex.InnerException);
+        Assert.False(File.Exists(output));
+        AssertNoStagedFiles();
+    }
+
+    [Fact]
+    public async Task SplitAsync_Ape_Cancellation_DeletesPartialOutputAndPropagates()
+    {
+        string source = CreateApeSource("album.ape", compressionLevel: 2000);
+        string output = OutputPath("track.ape");
+        string? tempWavPath = null;
+        string? stagedOutputPath = null;
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("ape", bitsPerRawSample: 16), string.Empty))
+            .Respond(request =>
+            {
+                tempWavPath = request.Arguments[^1];
+                File.WriteAllBytes(tempWavPath, [0x00]);
+                return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+            })
+            .Respond(request =>
+            {
+                stagedOutputPath = request.Arguments[1];
+                File.WriteAllBytes(stagedOutputPath, [0x01]);
+                return Task.FromCanceled<ProcessResult>(cts.Token);
+            });
+        FfmpegAudioSplitter splitter = CreateSplitter(runner, MacPath);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => splitter.SplitAsync(
+            source,
+            output,
+            TimeSpan.Zero,
+            null,
+            CreateMetadata(),
+            cancellationToken: cts.Token));
+
+        Assert.False(File.Exists(output));
+        Assert.False(File.Exists(stagedOutputPath!));
+        Assert.False(File.Exists(tempWavPath!));
+        AssertNoStagedFiles();
+        Assert.Equal(cts.Token, runner.Requests[2].CancellationToken);
+    }
+
+    [Fact]
+    public async Task SplitAsync_Ape_PreexistingOutput_IsKeptWhenDecodeFails()
+    {
+        string source = CreateApeSource("album.ape", compressionLevel: 2000);
+        string output = OutputPath("track.ape");
+        byte[] previous = [0xDE, 0xAD, 0xBE, 0xEF];
+        File.WriteAllBytes(output, previous);
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("ape", bitsPerRawSample: 16), string.Empty))
+            .Respond(new ProcessResult(1, string.Empty, "bad ape data"));
+        FfmpegAudioSplitter splitter = CreateSplitter(runner, MacPath);
+
+        await Assert.ThrowsAsync<AudioSplitException>(() =>
+            splitter.SplitAsync(source, output, TimeSpan.Zero, null, CreateMetadata()));
+
+        Assert.Equal(previous, File.ReadAllBytes(output));
+        AssertNoStagedFiles();
+    }
+
+    [Fact]
+    public async Task SplitAsync_Ape_PreexistingOutput_IsKeptWhenMacFails()
+    {
+        string source = CreateApeSource("album.ape", compressionLevel: 2000);
+        string output = OutputPath("track.ape");
+        byte[] previous = [0xDE, 0xAD, 0xBE, 0xEF];
+        File.WriteAllBytes(output, previous);
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("ape", bitsPerRawSample: 16), string.Empty))
+            .Respond(new ProcessResult(0, string.Empty, string.Empty))
+            .Respond(request =>
+            {
+                File.WriteAllBytes(request.Arguments[1], [0x01]);
+                return Task.FromResult(new ProcessResult(127, string.Empty, "encode failed"));
+            });
+        FfmpegAudioSplitter splitter = CreateSplitter(runner, MacPath);
+
+        await Assert.ThrowsAsync<AudioSplitException>(() =>
+            splitter.SplitAsync(source, output, TimeSpan.Zero, null, CreateMetadata()));
+
+        Assert.Equal(previous, File.ReadAllBytes(output));
+        AssertNoStagedFiles();
+    }
+
+    [Fact]
+    public async Task SplitAsync_Ape_OverwriteExisting_ReplacesOutput()
+    {
+        string source = CreateApeSource("album.ape", compressionLevel: 2000);
+        string output = OutputPath("track.ape");
+        File.WriteAllBytes(output, [0xDE, 0xAD]);
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("ape", bitsPerRawSample: 16), string.Empty))
+            .Respond(new ProcessResult(0, string.Empty, string.Empty))
+            .Respond(request =>
+            {
+                File.WriteAllBytes(request.Arguments[1], ApeHeaderBytes());
+                return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+            });
+        FfmpegAudioSplitter splitter = CreateSplitter(runner, MacPath);
+
+        await splitter.SplitAsync(source, output, TimeSpan.Zero, null, CreateMetadata(), verifyIntegrity: false);
+
+        byte[] written = File.ReadAllBytes(output);
+        Assert.Equal("MAC "u8.ToArray(), written[..4]);
+        Assert.Contains("APETAGEX", Encoding.UTF8.GetString(written));
+        AssertNoStagedFiles();
+    }
+
+    [Fact]
+    public async Task SplitAsync_NonApe_PreexistingOutput_IsKeptWhenFfmpegFails()
+    {
+        string source = CreateSource();
+        string output = OutputPath();
+        byte[] previous = [0xDE, 0xAD, 0xBE, 0xEF];
+        File.WriteAllBytes(output, previous);
+        var runner = new FakeProcessRunner()
+            .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
+            .Respond(request =>
+            {
+                File.WriteAllBytes(request.Arguments[^1], [0xAA, 0xBB]);
+                return Task.FromResult(new ProcessResult(1, string.Empty, "Conversion failed!"));
+            });
+        FfmpegAudioSplitter splitter = CreateSplitter(runner);
+
+        await Assert.ThrowsAsync<AudioSplitException>(() =>
+            splitter.SplitAsync(source, output, TimeSpan.Zero, TimeSpan.FromSeconds(5), CreateMetadata()));
+
+        Assert.Equal(previous, File.ReadAllBytes(output));
+        AssertNoStagedFiles();
+    }
+
+    [Fact]
     public async Task SplitAsync_Mp3Copy_OmitsDurationAndEmptyMetadata()
     {
         string source = CreateSource("album.mp3");
@@ -404,11 +864,13 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         var metadata = new TrackMetadata(0, 0, string.Empty, string.Empty, null, null, null, null);
         var runner = new FakeProcessRunner()
             .Respond(new ProcessResult(0, ProbeJson("mp3"), string.Empty))
-            .Respond(new ProcessResult(0, string.Empty, string.Empty));
+            .RespondWithOutput(new ProcessResult(0, string.Empty, string.Empty));
         FfmpegAudioSplitter splitter = CreateSplitter(runner);
 
         await splitter.SplitAsync(source, output, TimeSpan.Zero, null, metadata);
 
+        string stagedOutput = runner.Requests[1].Arguments[^1];
+        AssertStagedOutput(stagedOutput, output);
         string[] expected =
         [
             "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
@@ -418,9 +880,11 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             "-c:a", "copy",
             "-progress", "pipe:1",
             "-nostats",
-            output,
+            stagedOutput,
         ];
         Assert.Equal<string>(expected, runner.Requests[1].Arguments);
+        Assert.True(File.Exists(output));
+        AssertNoStagedFiles();
     }
 
     [Fact]
@@ -552,7 +1016,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         var progress = new RecordingProgress();
         var runner = new FakeProcessRunner()
             .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
-            .Respond(
+            .RespondWithOutput(
                 new ProcessResult(0, string.Empty, string.Empty),
                 "out_time_us=1000000",
                 "out_time_ms=2000000",
@@ -575,7 +1039,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         var progress = new RecordingProgress();
         var runner = new FakeProcessRunner()
             .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
-            .Respond(new ProcessResult(0, string.Empty, string.Empty), "out_time_us=2500000");
+            .RespondWithOutput(new ProcessResult(0, string.Empty, string.Empty), "out_time_us=2500000");
         FfmpegAudioSplitter splitter = CreateSplitter(runner);
 
         await splitter.SplitAsync(source, output, TimeSpan.Zero, TimeSpan.FromSeconds(10), CreateMetadata(), verifyIntegrity: false, progress: progress);
@@ -592,7 +1056,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         var progress = new RecordingProgress();
         var runner = new FakeProcessRunner()
             .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
-            .Respond(
+            .RespondWithOutput(
                 new ProcessResult(0, string.Empty, string.Empty),
                 "out_time_us=-500000",
                 "out_time_us=12000000",
@@ -613,7 +1077,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         var progress = new RecordingProgress();
         var runner = new FakeProcessRunner()
             .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
-            .Respond(
+            .RespondWithOutput(
                 new ProcessResult(0, string.Empty, string.Empty),
                 "out_time_us=1000000",
                 "out_time=00:00:01.000000",
@@ -635,7 +1099,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         var progress = new RecordingProgress();
         var runner = new FakeProcessRunner()
             .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
-            .Respond(
+            .RespondWithOutput(
                 new ProcessResult(0, string.Empty, string.Empty),
                 "out_time_us=1000000",
                 "out_time=00:00:01.000000",
@@ -654,11 +1118,13 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         string source = CreateSource();
         byte[] originalSource = File.ReadAllBytes(source);
         string output = OutputPath();
+        string? stagedOutput = null;
         var runner = new FakeProcessRunner()
             .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
             .Respond(request =>
             {
-                File.WriteAllBytes(output, [0xAA, 0xBB]);
+                stagedOutput = request.Arguments[^1];
+                File.WriteAllBytes(stagedOutput, [0xAA, 0xBB]);
                 return Task.FromResult(new ProcessResult(1, string.Empty, "  Conversion failed!  \n"));
             });
         FfmpegAudioSplitter splitter = CreateSplitter(runner);
@@ -670,9 +1136,11 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         Assert.Contains("Conversion failed!", ex.Message);
         Assert.EndsWith("Conversion failed!", ex.Message);
         Assert.False(File.Exists(output));
+        Assert.False(File.Exists(stagedOutput!));
+        AssertNoStagedFiles();
         Assert.True(File.Exists(source));
         Assert.Equal(originalSource, File.ReadAllBytes(source));
-        Assert.Equal(output, runner.Requests[1].Arguments[^1]);
+        AssertStagedOutput(runner.Requests[1].Arguments[^1], output);
     }
 
     [Fact]
@@ -681,12 +1149,14 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         string source = CreateSource();
         byte[] originalSource = File.ReadAllBytes(source);
         string output = OutputPath();
+        string? stagedOutput = null;
         var runner = new FakeProcessRunner()
             .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
             .Respond(request =>
             {
-                Assert.Equal(output, request.Arguments[^1]);
-                File.WriteAllBytes(output, [0x10, 0x20, 0x30]);
+                stagedOutput = request.Arguments[^1];
+                AssertStagedOutput(stagedOutput, output);
+                File.WriteAllBytes(stagedOutput, [0x10, 0x20, 0x30]);
                 return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
             });
         FfmpegAudioSplitter splitter = CreateSplitter(runner);
@@ -695,7 +1165,9 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
 
         byte[] expectedOutput = [0x10, 0x20, 0x30];
         Assert.Equal(expectedOutput, File.ReadAllBytes(output));
+        Assert.False(File.Exists(stagedOutput!));
         Assert.Equal(originalSource, File.ReadAllBytes(source));
+        AssertNoStagedFiles();
     }
 
     [Fact]
@@ -707,7 +1179,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
             .Respond(request =>
             {
-                File.WriteAllBytes(output, [0x01]);
+                File.WriteAllBytes(request.Arguments[^1], [0x01]);
                 return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
             });
         FfmpegAudioSplitter splitter = CreateSplitter(runner);
@@ -723,6 +1195,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         Assert.False(verified);
         Assert.Equal(2, runner.Requests.Count);
         Assert.True(File.Exists(output));
+        AssertNoStagedFiles();
     }
 
     [Fact]
@@ -734,7 +1207,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             .Respond(new ProcessResult(0, ProbeJson("mp3"), string.Empty))
             .Respond(request =>
             {
-                File.WriteAllBytes(output, [0x01]);
+                File.WriteAllBytes(request.Arguments[^1], [0x01]);
                 return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
             });
         FfmpegAudioSplitter splitter = CreateSplitter(runner);
@@ -744,6 +1217,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         Assert.False(verified);
         Assert.Equal(2, runner.Requests.Count);
         Assert.True(File.Exists(output));
+        AssertNoStagedFiles();
     }
 
     [Fact]
@@ -757,7 +1231,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
             .Respond(request =>
             {
-                File.WriteAllBytes(output, [0x01]);
+                File.WriteAllBytes(request.Arguments[^1], [0x01]);
                 return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
             })
             .Respond(request => DecodeResponse(request, tempPaths, payload))
@@ -770,9 +1244,9 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         Assert.True(File.Exists(output));
         Assert.Equal(4, runner.Requests.Count);
 
-        // First decode reads the written track, second decodes the source segment with -ss/-t.
+        // First decode reads the staged written track, second decodes the source segment with -ss/-t.
         IReadOnlyList<string> outputDecodeArgs = runner.Requests[2].Arguments;
-        Assert.Equal(output, outputDecodeArgs[IndexOf(outputDecodeArgs, "-i") + 1]);
+        Assert.Equal(runner.Requests[1].Arguments[^1], outputDecodeArgs[IndexOf(outputDecodeArgs, "-i") + 1]);
         Assert.DoesNotContain("-ss", outputDecodeArgs);
         IReadOnlyList<string> sourceDecodeArgs = runner.Requests[3].Arguments;
         Assert.Equal(source, sourceDecodeArgs[IndexOf(sourceDecodeArgs, "-i") + 1]);
@@ -781,6 +1255,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
 
         Assert.Equal(2, tempPaths.Count);
         Assert.All(tempPaths, path => Assert.False(File.Exists(path)));
+        AssertNoStagedFiles();
     }
 
     [Fact]
@@ -795,7 +1270,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
             .Respond(request =>
             {
-                File.WriteAllBytes(output, [0x01]);
+                File.WriteAllBytes(request.Arguments[^1], [0x01]);
                 return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
             })
             .Respond(request => DecodeResponse(request, tempPaths, payload))
@@ -815,6 +1290,8 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         Assert.Contains(progress.Reports, r => r.Stage == TrackProgressStage.Splitting && r.Fraction == 1d);
         TrackProgress verifying = Assert.Single(progress.Reports, r => r.Stage == TrackProgressStage.Verifying);
         Assert.Equal(0d, verifying.Fraction);
+        Assert.True(File.Exists(output));
+        AssertNoStagedFiles();
     }
 
     [Fact]
@@ -825,7 +1302,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         var progress = new RecordingProgress();
         var runner = new FakeProcessRunner()
             .Respond(new ProcessResult(0, ProbeJson("mp3"), string.Empty))
-            .Respond(new ProcessResult(0, string.Empty, string.Empty), "progress=end");
+            .RespondWithOutput(new ProcessResult(0, string.Empty, string.Empty), "progress=end");
         FfmpegAudioSplitter splitter = CreateSplitter(runner);
 
         bool verified = await splitter.SplitAsync(
@@ -840,6 +1317,8 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         Assert.False(verified);
         Assert.DoesNotContain(progress.Reports, r => r.Stage == TrackProgressStage.Verifying);
         Assert.Equal(TrackProgressStage.Splitting, progress.Reports[^1].Stage);
+        Assert.True(File.Exists(output));
+        AssertNoStagedFiles();
     }
 
     [Fact]
@@ -855,7 +1334,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
             .Respond(request =>
             {
-                File.WriteAllBytes(output, [0x01]);
+                File.WriteAllBytes(request.Arguments[^1], [0x01]);
                 return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
             })
             .Respond(request => DecodeResponse(request, tempPaths, outputPayload))
@@ -869,6 +1348,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         Assert.False(File.Exists(output));
         Assert.Equal(2, tempPaths.Count);
         Assert.All(tempPaths, path => Assert.False(File.Exists(path)));
+        AssertNoStagedFiles();
     }
 
     [Fact]
@@ -880,7 +1360,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
             .Respond(request =>
             {
-                File.WriteAllBytes(output, [0x01]);
+                File.WriteAllBytes(request.Arguments[^1], [0x01]);
                 return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
             })
             .Respond(new ProcessResult(1, string.Empty, "  decode boom  \n"));
@@ -893,6 +1373,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         Assert.Contains("decode boom", ex.Message);
         Assert.False(File.Exists(output));
         Assert.Equal(3, runner.Requests.Count);
+        AssertNoStagedFiles();
     }
 
     [Fact]
@@ -906,7 +1387,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             .Respond(new ProcessResult(0, ProbeJson("flac"), string.Empty))
             .Respond(request =>
             {
-                File.WriteAllBytes(output, [0x01]);
+                File.WriteAllBytes(request.Arguments[^1], [0x01]);
                 request.OnStandardOutputLine?.Invoke("out_time_us=1000000");
                 return Task.FromCanceled<ProcessResult>(new CancellationToken(canceled: true));
             });
@@ -922,6 +1403,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             cancellationToken: cts.Token));
 
         Assert.False(File.Exists(output));
+        AssertNoStagedFiles();
         Assert.True(File.Exists(source));
         Assert.Equal(cts.Token, runner.Requests[1].CancellationToken);
         double[] expectedProgress = [0.1];
@@ -951,6 +1433,9 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
     private static FfmpegAudioSplitter CreateSplitter(FakeProcessRunner runner) =>
         new(new FfmpegTools(FfmpegPath, FfprobePath), runner);
 
+    private static FfmpegAudioSplitter CreateSplitter(FakeProcessRunner runner, string? macPath) =>
+        new(new FfmpegTools(FfmpegPath, FfprobePath), runner, macPath);
+
     private static TrackMetadata CreateMetadata() =>
         new(
             TrackNumber: 3,
@@ -962,20 +1447,25 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             Genre: "Jazz",
             Date: "1959");
 
-    private static string ProbeJson(string codec) =>
-        $$"""
+    private static string ProbeJson(string codec, int bitsPerRawSample = 0)
+    {
+        string bitsLine = bitsPerRawSample > 0
+            ? $",\n      \"bits_per_raw_sample\": \"{bitsPerRawSample}\""
+            : string.Empty;
+        return $$"""
         {
           "streams": [
             {
               "codec_name": "{{codec}}",
               "sample_rate": "44100",
-              "channels": 2,
+              "channels": 2{{bitsLine}},
               "duration": "100.000000"
             }
           ],
           "format": { "duration": "100.000000" }
         }
         """;
+    }
 
     private static int IndexOf(IReadOnlyList<string> arguments, string value)
     {
@@ -995,6 +1485,33 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         string path = Path.Combine(_workspace.Root, name);
         File.WriteAllBytes(path, [0x01, 0x02, 0x03, 0x04]);
         return path;
+    }
+
+    private static void AssertStagedOutput(string stagedPath, string outputPath)
+    {
+        Assert.NotEqual(outputPath, stagedPath);
+        Assert.Equal(Path.GetDirectoryName(outputPath), Path.GetDirectoryName(stagedPath));
+        Assert.StartsWith(".cuesplit-", Path.GetFileName(stagedPath));
+        Assert.EndsWith(Path.GetExtension(outputPath), stagedPath);
+    }
+
+    private void AssertNoStagedFiles() =>
+        Assert.Empty(Directory.EnumerateFiles(_workspace.Root, ".cuesplit-*.tmp*"));
+
+    private string CreateApeSource(string name, int compressionLevel)
+    {
+        string path = Path.Combine(_workspace.Root, name);
+        File.WriteAllBytes(path, ApeHeaderBytes(compressionLevel));
+        return path;
+    }
+
+    private static byte[] ApeHeaderBytes(int compressionLevel = 2000)
+    {
+        byte[] header = new byte[56];
+        "MAC "u8.CopyTo(header);
+        BitConverter.TryWriteBytes(header.AsSpan(4), (ushort)3990);
+        BitConverter.TryWriteBytes(header.AsSpan(52), (ushort)compressionLevel);
+        return header;
     }
 
     private string OutputPath(string name = "track.flac") => Path.Combine(_workspace.Root, name);
@@ -1053,7 +1570,7 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         string output = OutputPath();
         var runner = new FakeProcessRunner()
             .Respond(new ProcessResult(0, ProbeJson(codec), string.Empty))
-            .Respond(new ProcessResult(0, string.Empty, string.Empty));
+            .RespondWithOutput(new ProcessResult(0, string.Empty, string.Empty));
         FfmpegAudioSplitter splitter = CreateSplitter(runner);
 
         await splitter.SplitAsync(source, output, start, end, metadata, verifyIntegrity: false);
@@ -1061,6 +1578,9 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         Assert.Equal(2, runner.Requests.Count);
         Assert.Equal(FfprobePath, runner.Requests[0].FileName);
         Assert.Equal(FfmpegPath, runner.Requests[1].FileName);
+        AssertStagedOutput(runner.Requests[1].Arguments[^1], output);
+        Assert.True(File.Exists(output));
+        AssertNoStagedFiles();
         return (runner.Requests[1].Arguments, runner.Requests);
     }
 
@@ -1068,7 +1588,8 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         string FileName,
         IReadOnlyList<string> Arguments,
         Action<string>? OnStandardOutputLine,
-        CancellationToken CancellationToken);
+        CancellationToken CancellationToken,
+        Encoding? OutputEncoding = null);
 
     private sealed class FakeProcessRunner : IProcessRunner
     {
@@ -1079,6 +1600,23 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         public FakeProcessRunner Respond(ProcessResult result, params string[] stdoutLines) =>
             Respond(request =>
             {
+                foreach (string line in stdoutLines)
+                {
+                    request.OnStandardOutputLine?.Invoke(line);
+                }
+
+                return Task.FromResult(result);
+            });
+
+        /// <summary>Responds successfully and creates the output file (last argument) that staging expects.</summary>
+        public FakeProcessRunner RespondWithOutput(ProcessResult result, params string[] stdoutLines) =>
+            Respond(request =>
+            {
+                if (result.ExitCode == 0)
+                {
+                    File.WriteAllBytes(request.Arguments[^1], [0x01]);
+                }
+
                 foreach (string line in stdoutLines)
                 {
                     request.OnStandardOutputLine?.Invoke(line);
@@ -1100,9 +1638,17 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
             string fileName,
             IReadOnlyList<string> arguments,
             Action<string>? onStandardOutputLine,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken) =>
+            RunAsync(fileName, arguments, onStandardOutputLine, cancellationToken, outputEncoding: null);
+
+        public Task<ProcessResult> RunAsync(
+            string fileName,
+            IReadOnlyList<string> arguments,
+            Action<string>? onStandardOutputLine,
+            CancellationToken cancellationToken,
+            Encoding? outputEncoding)
         {
-            var request = new ProcessRunRequest(fileName, arguments.ToArray(), onStandardOutputLine, cancellationToken);
+            var request = new ProcessRunRequest(fileName, arguments.ToArray(), onStandardOutputLine, cancellationToken, outputEncoding);
             Requests.Add(request);
             if (_responses.Count == 0)
             {
@@ -1123,6 +1669,21 @@ public sealed class FfmpegAudioSplitterTests : IDisposable
         {
             Reports.Add(value);
             Values.Add(value.Fraction);
+        }
+    }
+
+    private sealed class FourArgumentProcessRunner : IProcessRunner
+    {
+        public IReadOnlyList<string>? Arguments { get; private set; }
+
+        public Task<ProcessResult> RunAsync(
+            string fileName,
+            IReadOnlyList<string> arguments,
+            Action<string>? onStandardOutputLine,
+            CancellationToken cancellationToken)
+        {
+            Arguments = arguments;
+            return Task.FromResult(new ProcessResult(0, "ok", string.Empty));
         }
     }
 

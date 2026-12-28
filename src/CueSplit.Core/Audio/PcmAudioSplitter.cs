@@ -91,6 +91,7 @@ public sealed class PcmAudioSplitter : IAudioSplitter
             Directory.CreateDirectory(outputDirectory);
         }
 
+        string stagedOutputPath = StagedOutput.CreatePath(fullOutputPath);
         try
         {
             using (FileStream source = new(
@@ -101,7 +102,7 @@ public sealed class PcmAudioSplitter : IAudioSplitter
                 BufferSize,
                 FileOptions.Asynchronous | FileOptions.SequentialScan))
             using (FileStream destination = new(
-                fullOutputPath,
+                stagedOutputPath,
                 FileMode.Create,
                 FileAccess.Write,
                 FileShare.None,
@@ -164,16 +165,18 @@ public sealed class PcmAudioSplitter : IAudioSplitter
 
             if (!verifyIntegrity)
             {
+                StagedOutput.Commit(stagedOutputPath, fullOutputPath);
                 return false;
             }
 
             progress?.Report(new TrackProgress(TrackProgressStage.Verifying, 0d));
-            VerifyIntegrity(fullSourcePath, byteOffset, byteCount, fullOutputPath, cancellationToken);
+            VerifyIntegrity(fullSourcePath, byteOffset, byteCount, stagedOutputPath, cancellationToken);
+            StagedOutput.Commit(stagedOutputPath, fullOutputPath);
             return true;
         }
         catch
         {
-            TryDelete(fullOutputPath);
+            TryDelete(stagedOutputPath);
             throw;
         }
     }

@@ -72,7 +72,8 @@ CueSplit.slnx
 │       ├── PcmAudioSplitter.cs
 │       ├── Pcm/        PcmHeaderReader, PcmFormat, PcmFileWriter,
 │       │               RiffInfo, Id3v2Tag, PcmPayloadComparer
-│       ├── FfmpegAudioSplitter.cs, FfmpegLocator.cs, FfmpegTools.cs
+│       ├── FfmpegAudioSplitter.cs, FfmpegLocator.cs, FfmpegTools.cs,
+│       │   MacLocator.cs, ApeHeader.cs, ApeTagWriter.cs, StagedOutput.cs, ExecutableLocator.cs
 │       └── Ffmpeg/     IProcessRunner, SystemProcessRunner
 ├── src/CueSplit/
 │   ├── App.xaml(.cs), MainWindow.xaml(.cs), TrackItem.cs, Program.cs
@@ -192,7 +193,7 @@ public interface IAudioSplitter
 - `TrackProgressStage` — `Splitting` or `Verifying`; `TrackProgress(Stage, Fraction)` is the per-track progress payload with fraction within the stage.
 
 - `AudioSourceInfo`: `FilePath`, `TotalSamples` (frames), `SampleRate`, `Channels`, `BitsPerSample` (0 when n/a), `Codec`, and canonical `Tags`.
-- Backends must never modify the source and must delete partial outputs on failure (best-effort).
+- Backends must never modify the source. Writes are staged in a temporary `.cuesplit-<guid>.tmp<ext>` file beside the destination and moved over the final path only after the write and optional verification succeed; failures clean up the staged file and leave any pre-existing output untouched.
 
 **PCM backend** (`PcmAudioSplitter` + `Pcm/`)
 
@@ -207,12 +208,14 @@ public interface IAudioSplitter
 - Catch-all: `CanHandle` = "the file exists". Probe asks `ffprobe` for a JSON stream description (`codec_name`, `sample_rate`, `channels`, `bits_per_sample`/`bits_per_raw_sample`, `duration`, `format_tags`, `stream_tags`).
 - Codec strategy:
   - **Re-encode to the same codec** (lossless, sample-accurate): `flac`, `alac`, `wavpack`, `tta`.
-  - **Stream copy** (`-c:a copy`): `mp3`, `mp2`, `mp1`, `aac`, `ac3`, `eac3`, `opus`, `vorbis`, WMA family, `ape`, `mpc`, `dts`, `truehd`, `mlp`, `tak`, `als`, `shorten`. Cuts snap to frame boundaries (±1 frame expected).
-  - Unknown codecs → `AudioSplitException`.
+  - **APE** (`ape`): ffmpeg decodes the segment to a temp WAV at the source bit depth (`pcm_s16le`/`pcm_s24le`/`pcm_u8`), Monkey's Audio's user-installed `MAC.exe` re-encodes it (`MAC.exe <wav> <out.ape> -c<level>`, lossless; the level comes from the source APE header via `ApeHeader` — 1000/2000/3000/4000/5000, default 2000). If ffprobe reports an unknown/unsupported APE bit depth (not 8/16/24), probing fails pre-flight with an explanatory error and the split stops rather than risking 24→16-bit truncation. `MAC.exe` writes UTF-16LE stderr so the runner is called with `Encoding.Unicode`; `ApeTagWriter` appends an APEv2 tag (mac's `-t` splits values on `|`, so tags are written directly), and verification runs like other lossless codecs. `MacLocator.Locate()` searches the app directory, PATH (process + registry), and the default install dirs (`Program Files\Monkey's Audio x64`, `Program Files\Monkey's Audio`, `Program Files (x86)\Monkey's Audio`); missing `MAC.exe` fails at probe time with install instructions (https://www.monkeysaudio.com/).
+  - **Stream copy** (`-c:a copy`): `mp3`, `mp2`, `mp1`, `aac`, `ac3`, `eac3`, `opus`, `vorbis`, WMA family, `dts`, `truehd`, `mlp`. Cuts snap to frame boundaries (±1 frame expected).
+  - **Rejected at probe time (pre-flight)**: codecs ffmpeg can decode but has no muxer to write back into their own container — `tak`, `shorten`, `mp4als`, Musepack (`musepack7`/`musepack8`). Splitting them would require changing the audio format, which the app never does; the probe throws an `AudioSplitException` telling the user to convert to FLAC or WAV first.
+  - Unknown codecs → `AudioSplitException` (also at probe time).
 - Arguments: `-ss <start> -i <source> [-t <duration>] -map 0:a:0 -c:a <codec>`, metadata via `-metadata`, `-progress pipe:1` parsed per line (progress and `out_time*`). Always passes `-nostdin` (a closed stdin makes ffmpeg exit early).
 - `FfmpegLocator.Locate()`: searches the app directory, then `PATH` (current process `PATH` merged with the **user and machine registry `PATH`** so a stale process environment still finds tools installed later). Requires *both* `ffmpeg.exe` and `ffprobe.exe` in the same directory; `null` when missing.
-- `IProcessRunner`/`SystemProcessRunner`: async child-process wrapper, both pipes drained concurrently, per-line stdout callback, whole-tree kill on cancellation with a 5 s drain. `ProcessResult` captures stdout **as text** — never use it for binary data (verification decodes to temp WAV files instead).
-- Verification (lossless re-encodes only): reports the `Verifying` stage, decodes the written output **and** the source segment to canonical PCM WAV temp files (`-c:a pcm_s16le -f wav`, Guid-named in `Path.GetTempPath()`, deleted in `finally`), then compares payloads via `PcmHeaderReader` + `PcmPayloadComparer`. Stream-copy codecs return `false` without decoding or reporting `Verifying`. Decode errors or mismatches fail the track.
+- `IProcessRunner`/`SystemProcessRunner`: async child-process wrapper, both pipes drained concurrently, per-line stdout callback, whole-tree kill on cancellation with a 5 s drain. Redirected stdout/stderr are decoded as UTF-8 by default (ffmpeg/ffprobe emit UTF-8, not the Windows code page); a `RunAsync` overload accepts an `outputEncoding` (APE passes `Encoding.Unicode` for `MAC.exe`'s UTF-16LE output) and has a default-interface implementation that falls back to the original 4-argument method. `ProcessResult` captures stdout **as text** — never use it for binary data (verification decodes to temp WAV files instead).
+- Verification (lossless re-encodes and APE only): reports the `Verifying` stage, decodes the written output **and** the source segment to canonical PCM WAV temp files (`-c:a pcm_s16le`/`pcm_s24le`/`pcm_u8` at the source bit depth, Guid-named in `Path.GetTempPath()`, deleted in `finally`), then compares payloads via `PcmHeaderReader` + `PcmPayloadComparer`. Stream-copy codecs return `false` without decoding or reporting `Verifying`. Decode errors or mismatches fail the track.
 
 ### 4.5 Tag canonicalization — `AudioTags`
 
@@ -305,7 +308,7 @@ Write track → backend reports `Verifying` (UI status column shows `Verifying�
 
 - **Pre-flight (throws, nothing written):** missing cue/source, malformed cue (`CueParseException` with line number), no backend ("needs ffmpeg"), probe failures, ranges outside the audio, output = input, duplicate outputs, existing outputs (unless overwrite).
 - **Per-track (recorded, run continues):** any exception during a single track's write or verification → `SplitTrackResult(Succeeded: false, Error)`. Cancellation is the only per-track exception that propagates.
-- **Cleanup:** backends delete partial outputs on failure/cancellation (best-effort).
+- **Cleanup:** backends stage output in a sibling temp file and delete it on failure/cancellation (best-effort); the final output path is only replaced after success, so a failed overwrite keeps the previous file.
 - **Protected inputs:** the source files and the cue sheet can never be output paths (case-insensitive full-path comparison in `SplitService`; the PCM/ffmpeg backends also refuse `output == source`).
 - **UI degradation:** icon loading and Explorer launch failures are caught and surfaced non-fatally.
 
@@ -341,7 +344,7 @@ Windows 10 1809+ / 11, x64. The published exe is fully self-contained — the .N
 
 - **Unit tests** (`tests/CueSplit.Core.Tests`, 298 tests, 0 warnings): per-component classes — `CueParserTests` (encodings, quoting, multi-`FILE`, `INDEX 00/01`, duplicates/backwards/invalid times), `CueTimeTests`, `SplitPlannerTests` (all pregap modes, collisions, extensions), `TrackFileNameBuilderTests` (tokens, sanitization, reserved names, length cap), `SplitServiceTests` (fake splitter: happy path, metadata, progress, per-track failures, cancellation, pre-flight errors, verification flags), `PcmAudioSplitterTests` (WAV PCM/float/extensible, AIFF/AIFC, odd padding, tags, verification), `FfmpegAudioSplitterTests` (argument construction, progress parsing, codec strategy, error handling, verification logic), `FfmpegLocatorTests`.
 - **Integration tests** (`FfmpegIntegrationTests`): real ffmpeg end-to-end through `SplitService` (FLAC sample-exact + verify, MP3 stream copy, mismatch detection). Every test returns immediately when `FfmpegLocator.Locate()` is `null`, so the suite stays green on machines without ffmpeg.
-- **UI smoke suite** (`tests/UiSmoke/run-ui-smoke.ps1`): PowerShell UI Automation driving the real app (`System.Windows.Automation`, elements located by `AutomationId`). Scenarios: single cue (default output folder = cue dir, template + Apply, `Done ✓` statuses, Open folder), pregap removal with exact duration checks (RIFF-chunk parsing — app-written WAVs have a `LIST INFO` chunk before `data`), multi-`FILE` sheets, batch splitting (banner, per-cue outputs, completion status), FLAC verified (`Verifying…` status observed) vs MP3 unverified. The script deletes its temp work dir.
+- **UI smoke suite** (`tests/UiSmoke/run-ui-smoke.ps1`): PowerShell UI Automation driving the real app (`System.Windows.Automation`, elements located by `AutomationId`). Scenarios: single cue (default output folder = cue dir, template + Apply, `Done ✓` statuses, Open folder), pregap removal with exact duration checks (RIFF-chunk parsing — app-written WAVs have a `LIST INFO` chunk before `data`), multi-`FILE` sheets, batch splitting (banner, per-cue outputs, completion status), FLAC verified (`Verifying…` status observed) vs MP3 unverified, and APE verified when `MAC.exe` is installed (skipped otherwise). The script deletes its temp work dir.
   - Gotcha: the `.ps1` must stay **UTF-8 with BOM** — Windows PowerShell 5.1 otherwise misreads the non-ASCII `✓`/`—` characters.
 - The smoke suite should be run against each publish target after packaging changes (Debug for fast iteration, then the published single exe).
 

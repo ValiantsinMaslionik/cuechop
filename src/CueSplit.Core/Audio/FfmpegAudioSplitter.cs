@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using CueSplit.Core.Audio.Ffmpeg;
 using CueSplit.Core.Audio.Pcm;
@@ -6,7 +7,8 @@ using CueSplit.Core.Audio.Pcm;
 namespace CueSplit.Core.Audio;
 
 /// <summary>
-/// Splits audio with a user-installed ffmpeg/ffprobe pair while keeping the source codec.
+/// Splits non-PCM audio with user-installed tools while keeping the source codec: ffmpeg/ffprobe for
+/// most formats, plus Monkey's Audio (<c>MAC.exe</c>) to encode APE tracks that ffmpeg decodes.
 /// Lossless codecs are re-encoded to the same codec so cuts are sample-accurate; frame-oriented
 /// compressed codecs are stream-copied. The source file is never modified.
 /// </summary>
@@ -38,15 +40,24 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
         "wmalossless",
         "wmapro",
         "wmavoice",
-        "ape",
-        "mpc",
         "dts",
         "truehd",
         "mlp",
+    };
+
+    // Codecs ffmpeg can decode but has no muxer to write back into their own container;
+    // splitting them would mean changing the audio format, which CueSplit never does.
+    // APE is handled separately: ffmpeg decodes it and Monkey's Audio (MAC.exe) encodes it back.
+    private static readonly HashSet<string> UnwritableCodecs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "mp4als",
+        "musepack7",
+        "musepack8",
         "tak",
-        "als",
         "shorten",
     };
+
+    private const string ApeCodec = "ape";
 
     private static readonly string[] ProbeArguments =
     [
@@ -62,20 +73,28 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
 
     private readonly FfmpegTools _tools;
     private readonly IProcessRunner _runner;
+    private readonly string? _macPath;
 
-    /// <summary>Creates a splitter that launches the real ffmpeg/ffprobe processes.</summary>
+    /// <summary>Creates a splitter that launches the real ffmpeg/ffprobe processes (and MAC.exe when located).</summary>
     public FfmpegAudioSplitter(FfmpegTools tools)
-        : this(tools, new SystemProcessRunner())
+        : this(tools, new SystemProcessRunner(), MacLocator.Locate())
     {
     }
 
     /// <summary>Creates a splitter with a custom process runner (used by tests).</summary>
     public FfmpegAudioSplitter(FfmpegTools tools, IProcessRunner processRunner)
+        : this(tools, processRunner, macPath: null)
+    {
+    }
+
+    /// <summary>Creates a splitter with a custom process runner and an explicit <c>MAC.exe</c> path for APE encoding.</summary>
+    public FfmpegAudioSplitter(FfmpegTools tools, IProcessRunner processRunner, string? macPath)
     {
         ArgumentNullException.ThrowIfNull(tools);
         ArgumentNullException.ThrowIfNull(processRunner);
         _tools = tools;
         _runner = processRunner;
+        _macPath = string.IsNullOrWhiteSpace(macPath) ? null : macPath;
     }
 
     /// <summary>This backend is the catch-all: it handles any file that exists.</summary>
@@ -155,11 +174,19 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
                 throw new AudioSplitException($"No audio stream found in '{fullPath}'.");
             }
 
+            codec = codec.Trim();
+            EnsureCodecSupported(codec, fullPath);
+
             int sampleRate = GetInt(stream, "sample_rate") ?? 0;
             int channels = GetInt(stream, "channels") ?? 0;
             int bitsPerSample = GetPositiveInt(stream, "bits_per_raw_sample")
                 ?? GetPositiveInt(stream, "bits_per_sample")
                 ?? 0;
+            if (string.Equals(codec, ApeCodec, StringComparison.OrdinalIgnoreCase))
+            {
+                EnsureApeBitDepthKnown(fullPath, bitsPerSample);
+            }
+
             double durationSeconds = GetDurationSeconds(root, stream);
 
             long totalSamples = 0;
@@ -177,7 +204,7 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
                 sampleRate,
                 channels,
                 bitsPerSample,
-                codec.Trim())
+                codec)
             {
                 Tags = ReadTags(root, stream),
             };
@@ -249,9 +276,25 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
 
         // Probing first both validates the source and tells us which codec strategy to use.
         AudioSourceInfo source = await ProbeAsync(sourceFullPath, cancellationToken).ConfigureAwait(false);
-        string encoder = ResolveEncoder(source.Codec, sourceFullPath);
+        if (string.Equals(source.Codec, ApeCodec, StringComparison.OrdinalIgnoreCase))
+        {
+            return await SplitApeAsync(
+                    sourceFullPath,
+                    outputFullPath,
+                    start,
+                    end,
+                    metadata,
+                    source.BitsPerSample,
+                    verifyIntegrity,
+                    progress,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
 
-        List<string> arguments = BuildArguments(sourceFullPath, outputFullPath, start, end, metadata, encoder);
+        string encoder = ResolveEncoder(source.Codec, sourceFullPath);
+        string stagedOutputPath = StagedOutput.CreatePath(outputFullPath);
+
+        List<string> arguments = BuildArguments(sourceFullPath, stagedOutputPath, start, end, metadata, encoder);
 
         double? totalSeconds = end.HasValue ? (end.Value - start).TotalSeconds : null;
         double lastReported = double.NaN;
@@ -322,40 +365,126 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
         }
         catch (OperationCanceledException)
         {
-            TryDeletePartialOutput(outputFullPath);
+            TryDeletePartialOutput(stagedOutputPath);
             throw;
         }
         catch (Exception ex)
         {
-            TryDeletePartialOutput(outputFullPath);
+            TryDeletePartialOutput(stagedOutputPath);
             throw new AudioSplitException($"Failed to run ffmpeg '{_tools.FfmpegPath}': {ex.Message}", ex);
         }
 
         if (result.ExitCode != 0)
         {
-            TryDeletePartialOutput(outputFullPath);
+            TryDeletePartialOutput(stagedOutputPath);
             throw new AudioSplitException(
-                $"ffmpeg failed to split '{sourceFullPath}' (exit code {result.ExitCode}){FormatStderrSuffix(result.StandardError)}");
+                $"ffmpeg failed to split '{sourceFullPath}' (exit code {result.ExitCode}){FormatStderrSuffix(result.StandardError, stagedOutputPath, outputFullPath)}");
         }
 
         Report(1.0);
 
-        // Stream-copied frame formats cannot be verified sample-exactly; lossless re-encodes can.
-        if (!verifyIntegrity || string.Equals(encoder, "copy", StringComparison.Ordinal))
-        {
-            return false;
-        }
-
         try
         {
-            progress?.Report(new TrackProgress(TrackProgressStage.Verifying, 0d));
-            await VerifyIntegrityAsync(sourceFullPath, start, end, outputFullPath, cancellationToken).ConfigureAwait(false);
-            return true;
+            bool verified = false;
+            // Stream-copied frame formats cannot be verified sample-exactly; lossless re-encodes can.
+            if (verifyIntegrity && !string.Equals(encoder, "copy", StringComparison.Ordinal))
+            {
+                progress?.Report(new TrackProgress(TrackProgressStage.Verifying, 0d));
+                await VerifyIntegrityCoreAsync(sourceFullPath, start, end, stagedOutputPath, source.BitsPerSample, cancellationToken)
+                    .ConfigureAwait(false);
+                verified = true;
+            }
+
+            StagedOutput.Commit(stagedOutputPath, outputFullPath);
+            return verified;
         }
         catch
         {
-            TryDeletePartialOutput(outputFullPath);
+            TryDeletePartialOutput(stagedOutputPath);
             throw;
+        }
+    }
+
+    private async Task<bool> SplitApeAsync(
+        string sourceFullPath,
+        string outputFullPath,
+        TimeSpan start,
+        TimeSpan? end,
+        TrackMetadata metadata,
+        int bitsPerSample,
+        bool verifyIntegrity,
+        IProgress<TrackProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        string tempWavPath = CreateTempWavPath();
+        string stagedOutputPath = StagedOutput.CreatePath(outputFullPath);
+        try
+        {
+            string? durationSeconds = end.HasValue ? FormatSeconds(end.Value - start) : null;
+            await DecodeToWavAsync(
+                    sourceFullPath,
+                    FormatSeconds(start),
+                    durationSeconds,
+                    tempWavPath,
+                    PcmCodecForBits(bitsPerSample),
+                    "Failed to decode the APE source",
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            int compressionLevel = ApeHeader.ReadCompressionLevel(sourceFullPath);
+            List<string> macArguments = [tempWavPath, stagedOutputPath, string.Create(CultureInfo.InvariantCulture, $"-c{compressionLevel}")];
+            ProcessResult macResult;
+            try
+            {
+                macResult = await _runner
+                    .RunAsync(_macPath!, macArguments, onStandardOutputLine: null, cancellationToken, Encoding.Unicode)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new AudioSplitException($"Failed to run Monkey's Audio '{_macPath}': {ex.Message}", ex);
+            }
+
+            if (macResult.ExitCode != 0)
+            {
+                throw new AudioSplitException(
+                    $"Monkey's Audio failed to encode '{outputFullPath}' (exit code {macResult.ExitCode}){FormatStderrSuffix(macResult.StandardError, stagedOutputPath, outputFullPath)}");
+            }
+
+            try
+            {
+                ApeTagWriter.Write(stagedOutputPath, metadata);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new AudioSplitException($"Failed to write tags to '{outputFullPath}': {ex.Message}", ex);
+            }
+
+            progress?.Report(new TrackProgress(TrackProgressStage.Splitting, 1.0));
+            bool verified = false;
+            if (verifyIntegrity)
+            {
+                progress?.Report(new TrackProgress(TrackProgressStage.Verifying, 0d));
+                await VerifyIntegrityCoreAsync(sourceFullPath, start, end, stagedOutputPath, bitsPerSample, cancellationToken)
+                    .ConfigureAwait(false);
+                verified = true;
+            }
+
+            StagedOutput.Commit(stagedOutputPath, outputFullPath);
+            return verified;
+        }
+        catch
+        {
+            TryDeletePartialOutput(stagedOutputPath);
+            throw;
+        }
+        finally
+        {
+            TryDeleteTempFile(tempWavPath);
         }
     }
 
@@ -365,24 +494,43 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
     /// decoded to canonical PCM WAV temp files with ffmpeg and compared payload byte for payload byte.
     /// Throws <see cref="AudioSplitException"/> when the decoded audio differs or a decode step fails.
     /// </summary>
-    internal async Task VerifyIntegrityAsync(
+    internal Task VerifyIntegrityAsync(
         string sourcePath,
         TimeSpan start,
         TimeSpan? end,
         string outputPath,
+        CancellationToken cancellationToken = default) =>
+        VerifyIntegrityCoreAsync(sourcePath, start, end, outputPath, bitsPerSample: 0, cancellationToken);
+
+    private async Task VerifyIntegrityCoreAsync(
+        string sourcePath,
+        TimeSpan start,
+        TimeSpan? end,
+        string outputPath,
+        int bitsPerSample,
         CancellationToken cancellationToken = default)
     {
         string outputDecodedPath = CreateTempWavPath();
         string sourceDecodedPath = CreateTempWavPath();
         try
         {
-            await DecodeForVerificationAsync(outputPath, startSeconds: null, durationSeconds: null, outputDecodedPath, cancellationToken)
+            string sampleCodec = PcmCodecForBits(bitsPerSample);
+            await DecodeToWavAsync(
+                    outputPath,
+                    startSeconds: null,
+                    durationSeconds: null,
+                    outputDecodedPath,
+                    sampleCodec,
+                    "Integrity check failed",
+                    cancellationToken)
                 .ConfigureAwait(false);
-            await DecodeForVerificationAsync(
+            await DecodeToWavAsync(
                     sourcePath,
                     FormatSeconds(start),
                     end.HasValue ? FormatSeconds(end.Value - start) : null,
                     sourceDecodedPath,
+                    sampleCodec,
+                    "Integrity check failed",
                     cancellationToken)
                 .ConfigureAwait(false);
 
@@ -411,11 +559,13 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
         }
     }
 
-    private async Task DecodeForVerificationAsync(
+    private async Task DecodeToWavAsync(
         string inputPath,
         string? startSeconds,
         string? durationSeconds,
         string wavPath,
+        string sampleCodec,
+        string errorPrefix,
         CancellationToken cancellationToken)
     {
         var arguments = new List<string>
@@ -443,7 +593,7 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
         arguments.Add("-map");
         arguments.Add("0:a:0");
         arguments.Add("-c:a");
-        arguments.Add("pcm_s16le");
+        arguments.Add(sampleCodec);
         arguments.Add("-f");
         arguments.Add("wav");
         arguments.Add(wavPath);
@@ -459,15 +609,23 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
         }
         catch (Exception ex)
         {
-            throw new AudioSplitException($"Integrity check failed: {ex.Message}", ex);
+            throw new AudioSplitException($"{errorPrefix}: {ex.Message}", ex);
         }
 
         if (result.ExitCode != 0)
         {
             throw new AudioSplitException(
-                $"Integrity check failed: ffmpeg could not decode '{inputPath}' (exit code {result.ExitCode}){FormatStderrSuffix(result.StandardError)}");
+                $"{errorPrefix}: ffmpeg could not decode '{inputPath}' (exit code {result.ExitCode}){FormatStderrSuffix(result.StandardError)}");
         }
     }
+
+    private static string PcmCodecForBits(int bitsPerSample) => bitsPerSample switch
+    {
+        8 => "pcm_u8",
+        > 24 => "pcm_s32le",
+        > 16 => "pcm_s24le",
+        _ => "pcm_s16le",
+    };
 
     private static PcmFormat ReadDecodedPcm(string path)
     {
@@ -497,6 +655,44 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
         {
             // Best-effort cleanup of a verification temp file.
         }
+    }
+
+    private void EnsureCodecSupported(string codec, string sourcePath)
+    {
+        if (UnwritableCodecs.Contains(codec))
+        {
+            throw new AudioSplitException(
+                $"Cannot split '{sourcePath}': ffmpeg can decode '{codec}' audio but cannot write it back, and CueSplit never changes the audio format. Convert the file to FLAC or WAV first.");
+        }
+
+        if (string.Equals(codec, ApeCodec, StringComparison.OrdinalIgnoreCase))
+        {
+            if (_macPath is null)
+            {
+                throw new AudioSplitException(
+                    $"Cannot split '{sourcePath}': APE files need Monkey's Audio (MAC.exe), which was not found. Install Monkey's Audio from https://www.monkeysaudio.com/ or put MAC.exe on PATH or beside CueSplit, then try again.");
+            }
+
+            return;
+        }
+
+        if (!ReencodeCodecs.Contains(codec) && !CopyCodecs.Contains(codec))
+        {
+            throw new AudioSplitException($"Unsupported audio codec '{codec}' in '{sourcePath}'.");
+        }
+    }
+
+    private static void EnsureApeBitDepthKnown(string sourcePath, int bitsPerSample)
+    {
+        if (bitsPerSample is 8 or 16 or 24)
+        {
+            return;
+        }
+
+        throw new AudioSplitException(
+            $"Cannot split '{sourcePath}': the source APE bit depth is unknown or unsupported (ffprobe reported {bitsPerSample} bits per sample). " +
+            "CueSplit will not guess because a wrong bit depth could silently truncate higher-resolution audio; " +
+            "convert the file to FLAC or WAV, or update ffmpeg/ffprobe and try again.");
     }
 
     private static string ResolveEncoder(string codec, string sourcePath)
@@ -576,6 +772,12 @@ public sealed class FfmpegAudioSplitter : IAudioSplitter
     {
         string trimmed = stderr?.Trim() ?? string.Empty;
         return trimmed.Length == 0 ? string.Empty : $": {trimmed}";
+    }
+
+    private static string FormatStderrSuffix(string? stderr, string stagedPath, string outputPath)
+    {
+        string normalized = string.IsNullOrEmpty(stderr) ? string.Empty : stderr.Replace(stagedPath, outputPath, PathComparison);
+        return FormatStderrSuffix(normalized);
     }
 
     private static double? TryParseMicroseconds(string text)

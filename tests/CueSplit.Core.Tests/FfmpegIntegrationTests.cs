@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CueSplit.Core.Audio;
+using CueSplit.Core.Audio.Ffmpeg;
 
 namespace CueSplit.Core.Tests;
 
@@ -146,6 +147,138 @@ public sealed class FfmpegIntegrationTests : IDisposable
         // Frame-copied 192 kbps output is ~25 KB/s (measured ~25.7 KB), far from decoded WAV size (~176 KB/s).
         Assert.InRange(new FileInfo(first).Length, 18_000, 34_000);
         Assert.Equal(sourceHash, SHA256.HashData(await File.ReadAllBytesAsync(sourceMp3)));
+    }
+
+    [Fact]
+    public async Task Ape_RealMacEncoding_SplitsLosslesslyWithTagsAndVerification()
+    {
+        FfmpegTools? tools = FfmpegLocator.Locate();
+        string? macPath = MacLocator.Locate();
+        if (tools is null || macPath is null)
+        {
+            return;
+        }
+
+        string cyrillicDir = Path.Combine(_root, "Мираж");
+        Directory.CreateDirectory(cyrillicDir);
+        string sourceWav = Path.Combine(_root, "tone-ape.wav");
+        string sourceApe = Path.Combine(cyrillicDir, "Звёзды нас ждут.ape");
+        GenerateToneWav(tools, sourceWav);
+        RunMac(macPath, sourceWav, sourceApe, "-c4000");
+        int sourceLevel = ApeHeader.ReadCompressionLevel(sourceApe);
+        Assert.Equal(4000, sourceLevel);
+        byte[] sourceHash = SHA256.HashData(await File.ReadAllBytesAsync(sourceApe));
+        byte[] decodedSource = DecodeToPcm(tools, sourceApe);
+
+        string cuePath = WriteCue(
+            "ape.cue",
+            """
+            PERFORMER "Мираж"
+            TITLE "Звёзды нас ждут"
+            REM GENRE "Pop"
+            REM DATE 1988
+            FILE "Мираж/Звёзды нас ждут.ape" APE
+              TRACK 01 AUDIO
+                TITLE "Солнечное Лето"
+                INDEX 01 00:00:00
+              TRACK 02 AUDIO
+                TITLE "Звёзды нас ждут"
+                INDEX 01 00:01:00
+            """);
+        string outDir = Path.Combine(_root, "out-ape");
+
+        SplitResult result = await new SplitService([new FfmpegAudioSplitter(tools, new SystemProcessRunner(), macPath)])
+            .SplitAsync(cuePath, new SplitOptions(outDir));
+
+        Assert.True(result.Succeeded, string.Join("; ", result.Failures.Select(f => f.Error)));
+        string first = Path.Combine(outDir, "01 - Солнечное Лето.ape");
+        string second = Path.Combine(outDir, "02 - Звёзды нас ждут.ape");
+        Assert.Equal(new[] { first, second }, result.Tracks.Select(t => t.OutputPath));
+        Assert.All(result.Tracks, track => Assert.True(track.Verified));
+        Assert.All(result.Tracks, track => Assert.Equal(sourceLevel, ApeHeader.ReadCompressionLevel(track.OutputPath)));
+
+        Assert.Equal("ape", ProbeFormat(tools, first)["format_name"].GetString());
+        Assert.Equal("ape", ProbeFormat(tools, second)["format_name"].GetString());
+        byte[] joined = [.. DecodeToPcm(tools, first), .. DecodeToPcm(tools, second)];
+        Assert.Equal(decodedSource, joined);
+        VerifyMac(macPath, first);
+        VerifyMac(macPath, second);
+
+        Dictionary<string, string> firstTags = ProbeTags(tools, first);
+        Assert.Equal("Солнечное Лето", firstTags["title"]);
+        Assert.Equal("Мираж", firstTags["artist"]);
+        Assert.Equal("Звёзды нас ждут", firstTags["album"]);
+        Assert.Equal("Мираж", firstTags["album artist"]);
+        Assert.Equal("Pop", firstTags["genre"]);
+        Assert.Equal("1988", firstTags["year"]);
+        Assert.Equal("01/02", firstTags["track"]);
+
+        Dictionary<string, string> secondTags = ProbeTags(tools, second);
+        Assert.Equal("02/02", secondTags["track"]);
+        Assert.Equal(sourceHash, SHA256.HashData(await File.ReadAllBytesAsync(sourceApe)));
+
+        // Re-splitting over existing outputs replaces them when overwrite is allowed.
+        SplitResult overwriteResult = await new SplitService([new FfmpegAudioSplitter(tools, new SystemProcessRunner(), macPath)])
+            .SplitAsync(cuePath, new SplitOptions(outDir, OverwriteExisting: true));
+        Assert.True(overwriteResult.Succeeded, string.Join("; ", overwriteResult.Failures.Select(f => f.Error)));
+        Assert.All(overwriteResult.Tracks, track => Assert.True(File.Exists(track.OutputPath)));
+    }
+
+    [Fact]
+    public async Task Ape24Bit_RealMacEncoding_SplitsLosslesslyWith24BitOutput()
+    {
+        FfmpegTools? tools = FfmpegLocator.Locate();
+        string? macPath = MacLocator.Locate();
+        if (tools is null || macPath is null)
+        {
+            return;
+        }
+
+        string sourceWav = Path.Combine(_root, "tone-ape24.wav");
+        string sourceApe = Path.Combine(_root, "album-ape24.ape");
+        RunFfmpeg(
+            tools,
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+            "-f", "lavfi", "-i", "sine=frequency=880:duration=1",
+            "-filter_complex", "[0:a][1:a]concat=n=2:v=0:a=1",
+            "-ar", "48000", "-ac", "2", "-c:a", "pcm_s24le",
+            sourceWav);
+        RunMac(macPath, sourceWav, sourceApe, "-c3000");
+        Assert.Equal(3000, ApeHeader.ReadCompressionLevel(sourceApe));
+        byte[] decodedSource = DecodeToPcm24(tools, sourceApe);
+
+        string cuePath = WriteCue(
+            "ape24.cue",
+            """
+            FILE "album-ape24.ape" APE
+              TRACK 01 AUDIO
+                TITLE "Low Tone"
+                INDEX 01 00:00:00
+              TRACK 02 AUDIO
+                TITLE "High Tone"
+                INDEX 01 00:01:00
+            """);
+        string outDir = Path.Combine(_root, "out-ape24");
+
+        SplitResult result = await new SplitService([new FfmpegAudioSplitter(tools, new SystemProcessRunner(), macPath)])
+            .SplitAsync(cuePath, new SplitOptions(outDir));
+
+        Assert.True(result.Succeeded, string.Join("; ", result.Failures.Select(f => f.Error)));
+        Assert.All(result.Tracks, track => Assert.True(track.Verified));
+        string first = Path.Combine(outDir, "01 - Low Tone.ape");
+        string second = Path.Combine(outDir, "02 - High Tone.ape");
+        Assert.Equal(new[] { first, second }, result.Tracks.Select(t => t.OutputPath));
+        byte[] joined = [.. DecodeToPcm24(tools, first), .. DecodeToPcm24(tools, second)];
+        Assert.Equal(decodedSource, joined);
+        foreach (string output in new[] { first, second })
+        {
+            Dictionary<string, JsonElement> format = ProbeFormat(tools, output);
+            Assert.Equal("ape", format["format_name"].GetString());
+            Assert.Equal(24d, GetNumber(format["stream_bits_per_raw_sample"]));
+            Assert.Equal(3000, ApeHeader.ReadCompressionLevel(output));
+            VerifyMac(macPath, output);
+        }
     }
 
     [Fact]
@@ -333,6 +466,45 @@ public sealed class FfmpegIntegrationTests : IDisposable
         Assert.True(File.Exists(output));
     }
 
+    [Fact]
+    public async Task NonAsciiPathsAndTags_AreDecodedAsUtf8FromFfprobeAndFfmpeg()
+    {
+        FfmpegTools? tools = FfmpegLocator.Locate();
+        if (tools is null)
+        {
+            return;
+        }
+
+        string cyrillicDir = Path.Combine(_root, "Мираж");
+        Directory.CreateDirectory(cyrillicDir);
+        string sourceWav = Path.Combine(_root, "tone-utf8.wav");
+        string sourceFlac = Path.Combine(cyrillicDir, "Звёзды нас ждут.flac");
+        GenerateToneWav(tools, sourceWav);
+        RunFfmpeg(
+            tools,
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-i", sourceWav,
+            "-c:a", "flac",
+            "-metadata", "title=Звёзды нас ждут",
+            sourceFlac);
+
+        FfmpegAudioSplitter splitter = new(tools);
+        AudioSourceInfo info = await splitter.ProbeAsync(sourceFlac);
+        Assert.Equal("Звёзды нас ждут", info.Tags["title"]);
+
+        // A failing ffmpeg run echoes the non-ASCII output path in stderr; it must stay readable.
+        string missingParentOutput = Path.Combine(cyrillicDir, "нет", "01 - Солнечное Лето.flac");
+        AudioSplitException ex = await Assert.ThrowsAsync<AudioSplitException>(() => splitter.SplitAsync(
+            sourceFlac,
+            missingParentOutput,
+            TimeSpan.Zero,
+            null,
+            new TrackMetadata(1, 1, "Солнечное Лето", "Мираж", null, null, null, null),
+            verifyIntegrity: false));
+
+        Assert.Contains(missingParentOutput, ex.Message);
+    }
+
     private static void GenerateToneWav(FfmpegTools tools, string path) =>
         RunFfmpeg(
             tools,
@@ -347,6 +519,24 @@ public sealed class FfmpegIntegrationTests : IDisposable
         string path = Path.Combine(_root, fileName);
         File.WriteAllText(path, content.Replace("\r\n", "\n"), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         return path;
+    }
+
+    private static void RunMac(string macPath, string inputPath, string outputPath, string mode = "-c2000")
+    {
+        using Process process = Start(macPath, [inputPath, outputPath, mode], Encoding.Unicode);
+        process.StandardOutput.ReadToEnd();
+        string stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, $"MAC.exe failed ({process.ExitCode}): {stderr}");
+    }
+
+    private static void VerifyMac(string macPath, string path)
+    {
+        using Process process = Start(macPath, [path, "-V"], Encoding.Unicode);
+        process.StandardOutput.ReadToEnd();
+        string stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, $"MAC.exe verify failed for '{path}' ({process.ExitCode}): {stderr}");
     }
 
     private static void RunFfmpeg(FfmpegTools tools, params string[] arguments)
@@ -366,6 +556,17 @@ public sealed class FfmpegIntegrationTests : IDisposable
         string stderr = process.StandardError.ReadToEnd();
         process.WaitForExit();
         Assert.True(process.ExitCode == 0, $"ffmpeg decode failed ({process.ExitCode}): {stderr}");
+        return buffer.ToArray();
+    }
+
+    private static byte[] DecodeToPcm24(FfmpegTools tools, string path)
+    {
+        using Process process = Start(tools.FfmpegPath, ["-nostdin", "-hide_banner", "-loglevel", "error", "-i", path, "-f", "s24le", "-acodec", "pcm_s24le", "-"]);
+        using MemoryStream buffer = new();
+        process.StandardOutput.BaseStream.CopyTo(buffer);
+        string stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, $"ffmpeg 24-bit decode failed ({process.ExitCode}): {stderr}");
         return buffer.ToArray();
     }
 
@@ -413,7 +614,7 @@ public sealed class FfmpegIntegrationTests : IDisposable
 
     private static Dictionary<string, JsonElement> ProbeFormat(FfmpegTools tools, string path)
     {
-        using JsonDocument json = JsonDocument.Parse(RunFfprobe(tools, "-show_entries", "format=format_name,duration,bit_rate:stream=codec_name,sample_rate,channels", "-of", "json", path));
+        using JsonDocument json = JsonDocument.Parse(RunFfprobe(tools, "-show_entries", "format=format_name,duration,bit_rate:stream=codec_name,sample_rate,channels,bits_per_raw_sample,bits_per_sample", "-of", "json", path));
         JsonElement format = json.RootElement.GetProperty("format");
         Dictionary<string, JsonElement> values = new(StringComparer.OrdinalIgnoreCase);
         foreach (JsonProperty property in format.EnumerateObject())
@@ -447,8 +648,9 @@ public sealed class FfmpegIntegrationTests : IDisposable
         return stdout;
     }
 
-    private static Process Start(string fileName, IEnumerable<string> arguments)
+    private static Process Start(string fileName, IEnumerable<string> arguments, Encoding? encoding = null)
     {
+        Encoding outputEncoding = encoding ?? Encoding.UTF8;
         ProcessStartInfo startInfo = new()
         {
             FileName = fileName,
@@ -456,6 +658,8 @@ public sealed class FfmpegIntegrationTests : IDisposable
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
+            StandardOutputEncoding = outputEncoding,
+            StandardErrorEncoding = outputEncoding,
         };
         foreach (string argument in arguments)
         {
