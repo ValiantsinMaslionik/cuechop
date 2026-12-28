@@ -86,12 +86,17 @@ function Get-Texts([int]$procId) {
     return $all
 }
 
-function Get-TextElements([int]$procId, [string]$name) {
+function Get-TextElements([int]$procId, [string]$name, [string]$withinId = '') {
     $cond = New-Object System.Windows.Automation.AndCondition(
         (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)),
         (New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $name)))
+    if ($withinId) {
+        $roots = @(Find-ById $procId $withinId 10)
+    } else {
+        $roots = @(Get-AppWindows $procId)
+    }
     $all = @()
-    foreach ($w in Get-AppWindows $procId) {
+    foreach ($w in $roots) {
         $found = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
         for ($i = 0; $i -lt $found.Count; $i++) { $all += $found.Item($i) }
     }
@@ -291,7 +296,7 @@ FILE "album.wav" WAVE
         Write-Output "PASS header icon rendered $([int]$rect.Width)x$([int]$rect.Height)"
 
         # Track list columns line up across rows regardless of cell text width.
-        $sourceCells = @(Get-TextElements $proc.Id 'album.wav')
+        $sourceCells = @(Get-TextElements $proc.Id 'album.wav' 'TracksList')
         if ($sourceCells.Count -ne 2) { throw "Expected 2 source file cells, got $($sourceCells.Count)" }
         if ([Math]::Abs($sourceCells[0].Current.BoundingRectangle.X - $sourceCells[1].Current.BoundingRectangle.X) -gt 1) {
             throw "Source file column is not aligned: X=$($sourceCells[0].Current.BoundingRectangle.X) vs $($sourceCells[1].Current.BoundingRectangle.X)"
@@ -327,18 +332,33 @@ FILE "album.wav" WAVE
         if ($toggle.Current.ToggleState -ne 'On') { throw "VerifyCheck should be checked by default" }
         Write-Output "PASS VerifyCheck checked by default"
 
-        $preview = Find-ById $proc.Id 'NamePreviewText' 10
-        if ($preview.Current.Name -ne 'First file: 01 - Low Tone.wav') {
-            throw "Default preview was '$($preview.Current.Name)'"
+        if (Find-ByIdOrNull $proc.Id 'NamePreviewText') {
+            throw "The 'First file ...' example label should be removed"
         }
-        Write-Output "PASS default preview: $($preview.Current.Name)"
+        Write-Output "PASS file name example label removed"
 
+        $browse = Find-ById $proc.Id 'BrowseButton' 10
         $tpl = Find-ById $proc.Id 'NameTemplateBox' 10
+        $apply = Find-ById $proc.Id 'ApplyTemplateButton' 10
+        $outRect = $outBox.Current.BoundingRectangle
+        $tplRect = $tpl.Current.BoundingRectangle
+        $browseRect = $browse.Current.BoundingRectangle
+        $applyRect = $apply.Current.BoundingRectangle
+        if ([Math]::Abs($outRect.X - $tplRect.X) -gt 1 -or [Math]::Abs($outRect.Width - $tplRect.Width) -gt 1) {
+            throw "Template text box ($($tplRect.X), w=$($tplRect.Width)) does not match the output folder text box ($($outRect.X), w=$($outRect.Width))"
+        }
+        if ([Math]::Abs($browseRect.X - $applyRect.X) -gt 1 -or [Math]::Abs($browseRect.Width - $applyRect.Width) -gt 1) {
+            throw "Apply button ($($applyRect.X), w=$($applyRect.Width)) does not match the Change button ($($browseRect.X), w=$($browseRect.Width))"
+        }
+        Write-Output "PASS template box and Apply button match the output folder row"
+
         Set-ElementText $tpl '{track} - {title}'
-        $null = Wait-Until { (Find-ById $proc.Id 'NamePreviewText' 5).Current.Name -eq 'First file: 1 - Low Tone.wav' } 10 'custom preview'
-        Write-Output "PASS custom preview updates"
+        if (Get-Texts $proc.Id | Where-Object { $_ -eq '1 - Low Tone.wav' }) {
+            throw "Track list refreshed before Apply was clicked"
+        }
+        Invoke-Element $apply
         $null = Wait-Until { Get-Texts $proc.Id | Where-Object { $_ -eq '1 - Low Tone.wav' } } 10 'track list file name refresh'
-        Write-Output "PASS track list file names follow the template"
+        Write-Output "PASS Apply refreshes track list file names"
 
         Invoke-Element $split
         Wait-SplitDone $proc.Id 2 $root '* - *.wav'
@@ -353,7 +373,7 @@ FILE "album.wav" WAVE
             $texts = Get-Texts $proc.Id
             @($texts | Where-Object { $_ -eq 'Done ✓' }).Count -eq 2
         } 15 'two verified Done statuses'
-        $statusCells = @(Get-TextElements $proc.Id 'Done ✓')
+        $statusCells = @(Get-TextElements $proc.Id 'Done ✓' 'TracksList')
         if ($statusCells.Count -ne 2) { throw "Expected 2 'Done ✓' status cells, got $($statusCells.Count)" }
         if ([Math]::Abs($statusCells[0].Current.BoundingRectangle.X - $statusCells[1].Current.BoundingRectangle.X) -gt 1) {
             throw "Status column is not aligned: X=$($statusCells[0].Current.BoundingRectangle.X) vs $($statusCells[1].Current.BoundingRectangle.X)"

@@ -226,7 +226,7 @@ Canonical keys: `title`, `artist`, `album`, `album_artist`, `genre`, `date`, `tr
 3. **Empty state** / **Loaded state** (mutually exclusive grids).
 4. **Loaded state**:
    - Album card: title, performer, track count, source file names.
-   - **Options card**: output folder (read-only box + `Change…`), name template (`NameTemplateBox` + token hint + live `NamePreviewText`), pregap `ComboBox`, `OverwriteCheck`, `VerifyCheck`, `BatchBar` (batch queue banner with `Clear queue`), progress bar, and the `OpenOutputButton`/`Cancel`/`Split` buttons.
+   - **Options card**: output folder (read-only box + `Change…`), name template (`NameTemplateBox` + token hint + `ApplyTemplateButton`, sharing the output row's column layout), pregap `ComboBox`, `OverwriteCheck`, `VerifyCheck`, `BatchBar` (batch queue banner with `Clear queue`), progress bar, and the `OpenOutputButton`/`Cancel`/`Split` buttons.
    - **Track list**: `ListView` with a `DataTemplate` (number, planned output file name from the current template, performer, source file, status, start time); the number, source-file, status, and start-time columns have fixed widths so every row lines up, and start times always show `mm:ss:ff` with leading zeros.
 5. **Status bar** — `StatusText`.
 
@@ -245,12 +245,12 @@ Track statuses: `Queued`, `Starting…`, `Splitting…`, `Done ✓` (verified), 
 
 - Opening: file picker (multi-select), drag & drop (multiple `.cue` files, or the first dropped file), or command line (`CueSplit.exe a.cue b.cue …`). All flow through `OpenCueSheets(paths)`.
 - `OpenCueSheets` loads the first sheet (`LoadSheet`), queues the rest in `_batchQueue`, and shows `BatchBar` ("N more cue sheets are queued — each splits into its own folder next to its cue", with `Clear queue`). A single-cue open clears the queue.
-- `LoadSheet` parses, repopulates the track list, resets per-run UI (only when not busy), and updates the name preview.
+- `LoadSheet` parses, repopulates the track list, resets per-run UI (only when not busy), and applies the current name template.
 - **Batch split** (`StartBatchSplitAsync`): iterates the queue, `LoadSheet`s each cue, splits into that cue's own directory with the shared pregap/template/overwrite/verify settings, reports combined progress (`(sheetIndex + OverallFraction) / sheetCount`) and per-sheet statuses, and summarizes failures. `Open folder` is only offered after single-sheet runs (a batch has many folders).
 
-### 5.3 Name template preview
+### 5.3 Name template
 
-`UpdateNamePreview` re-runs `SplitPlanner.CreatePlan` with the current sheet + pregap mode + template, refreshes each track row's planned output file name (`TrackItem.FileName`), and shows the first audio track's planned output file name (`NamePreviewText`). It updates on template text changes and pregap selection, and degrades to a note when the plan throws (`ArgumentException`/`InvalidOperationException`). The template box placeholder is `TrackFileNameBuilder.DefaultTemplate`.
+`ApplyNameTemplate` re-runs `SplitPlanner.CreatePlan` with the current sheet + pregap mode + template and refreshes each track row's planned output file name (`TrackItem.FileName`). It runs on sheet load, pregap changes, and when the user clicks `ApplyTemplateButton` (which surfaces plan errors in `ErrorBar`). The template box placeholder is `TrackFileNameBuilder.DefaultTemplate`.
 
 ### 5.4 Settings persistence
 
@@ -280,8 +280,8 @@ No settings are persisted today. Future persisted settings (e.g. the name templa
 
 ### 6.1 Single split
 
-1. `OpenCueSheet(path)` → `LoadSheet`: `CueParser.ParseFile` → track list UI → default output dir (cue's directory) → `UpdateNamePreview`.
-2. User edits options → `UpdateNamePreview` recomputes the preview.
+1. `OpenCueSheet(path)` → `LoadSheet`: `CueParser.ParseFile` → track list UI → default output dir (cue's directory) → `ApplyNameTemplate`.
+2. User edits options and clicks Apply → `ApplyNameTemplate` refreshes the track list file names.
 3. `Split` → `StartSplitAsync`: build `SplitOptions` (output dir, pregap, template, overwrite, verify) → `BuildSplitters()` (PCM first, ffmpeg when located) → `Task.Run(service.SplitAsync(...))`.
 4. `SplitService` runs the phases in §4.3; progress updates track statuses and the bar; per-track results become `Done ✓`/`Done`/`Failed`.
 5. On success with ≥1 written track: `OpenOutputButton` appears; the status bar appends "· cuts verified sample-exact" when any track was verified.
@@ -334,7 +334,7 @@ Windows 10 1809+ / 11, x64. The published exe is fully self-contained — the .N
 
 - **Unit tests** (`tests/CueSplit.Core.Tests`, 306 tests, 0 warnings): per-component classes — `CueParserTests` (encodings, quoting, multi-`FILE`, `INDEX 00/01`, duplicates/backwards/invalid times), `CueTimeTests`, `SplitPlannerTests` (all pregap modes, collisions, extensions), `TrackFileNameBuilderTests` (tokens, sanitization, reserved names, length cap), `SplitServiceTests` (fake splitter: happy path, metadata, progress, per-track failures, cancellation, pre-flight errors, verification flags), `PcmAudioSplitterTests` (WAV PCM/float/extensible, AIFF/AIFC, odd padding, tags, verification), `FfmpegAudioSplitterTests` (argument construction, progress parsing, codec strategy, error handling, verification logic), `FfmpegLocatorTests`.
 - **Integration tests** (`FfmpegIntegrationTests`): real ffmpeg end-to-end through `SplitService` (FLAC sample-exact + verify, MP3 stream copy, mismatch detection). Every test returns immediately when `FfmpegLocator.Locate()` is `null`, so the suite stays green on machines without ffmpeg.
-- **UI smoke suite** (`tests/UiSmoke/run-ui-smoke.ps1`): PowerShell UI Automation driving the real app (`System.Windows.Automation`, elements located by `AutomationId`). Scenarios: single cue (default output folder = cue dir, template + preview, `Done ✓` statuses, Open folder), all three pregap modes with exact duration checks (RIFF-chunk parsing — app-written WAVs have a `LIST INFO` chunk before `data`), multi-`FILE` sheets, batch splitting (banner, per-cue outputs, completion status), FLAC verified vs MP3 unverified. The script deletes its temp work dir.
+- **UI smoke suite** (`tests/UiSmoke/run-ui-smoke.ps1`): PowerShell UI Automation driving the real app (`System.Windows.Automation`, elements located by `AutomationId`). Scenarios: single cue (default output folder = cue dir, template + Apply, `Done ✓` statuses, Open folder), all three pregap modes with exact duration checks (RIFF-chunk parsing — app-written WAVs have a `LIST INFO` chunk before `data`), multi-`FILE` sheets, batch splitting (banner, per-cue outputs, completion status), FLAC verified vs MP3 unverified. The script deletes its temp work dir.
   - Gotcha: the `.ps1` must stay **UTF-8 with BOM** — Windows PowerShell 5.1 otherwise misreads the non-ASCII `✓`/`—` characters.
 - The smoke suite should be run against each publish target after packaging changes (Debug for fast iteration, then the published single exe).
 
@@ -364,6 +364,6 @@ Windows 10 1809+ / 11, x64. The published exe is fully self-contained — the .N
 
 ## 12. Appendix — stable identifiers
 
-**Automation IDs** (used by the smoke suite): `AppIconImage`, `AppLink`, `OpenButton`, `ErrorBar`, `AlbumTitleText`, `OutputFolderBox`, `BrowseButton`, `NameTemplateBox`, `NameTemplateHint`, `NamePreviewText`, `PregapCombo`, `OverwriteCheck`, `VerifyCheck`, `BatchBar`, `BatchText`, `BatchClearButton`, `OpenOutputButton`, `CancelButton`, `SplitButton`, `SplitProgressBar`, `TracksList`, `StatusText`, `AppTitleBar`.
+**Automation IDs** (used by the smoke suite): `AppIconImage`, `AppLink`, `OpenButton`, `ErrorBar`, `AlbumTitleText`, `OutputFolderBox`, `BrowseButton`, `NameTemplateBox`, `ApplyTemplateButton`, `NameTemplateHint`, `PregapCombo`, `OverwriteCheck`, `VerifyCheck`, `BatchBar`, `BatchText`, `BatchClearButton`, `OpenOutputButton`, `CancelButton`, `SplitButton`, `SplitProgressBar`, `TracksList`, `StatusText`, `AppTitleBar`.
 
 **Canonical tag keys**: `title`, `artist`, `album`, `album_artist`, `genre`, `date`, `track`, `comment`.

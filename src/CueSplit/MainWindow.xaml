@@ -177,12 +177,17 @@
                                 Click="BatchClearButton_Click" />
                     </StackPanel>
 
-                    <Grid ColumnSpacing="8">
+                    <Grid ColumnSpacing="8" RowSpacing="4">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="128" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
 
                         <TextBlock Text="Output folder"
                                    VerticalAlignment="Center"
@@ -193,40 +198,30 @@
                                  VerticalAlignment="Center" />
                         <Button x:Name="BrowseButton"
                                 Grid.Column="2"
+                                HorizontalAlignment="Stretch"
                                 Content="Change…"
                                 Click="BrowseButton_Click" />
-                    </Grid>
 
-                    <Grid ColumnSpacing="8" RowSpacing="4">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="128" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-
-                        <TextBlock Text="Name template"
+                        <TextBlock Grid.Row="1"
+                                   Text="Name template"
                                    VerticalAlignment="Center"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         <TextBox x:Name="NameTemplateBox"
+                                 Grid.Row="1"
                                  Grid.Column="1"
-                                 VerticalAlignment="Center"
-                                 TextChanged="NameTemplateBox_TextChanged" />
+                                 VerticalAlignment="Center" />
+                        <Button x:Name="ApplyTemplateButton"
+                                Grid.Row="1"
+                                Grid.Column="2"
+                                HorizontalAlignment="Stretch"
+                                Content="Apply"
+                                Click="ApplyTemplateButton_Click" />
                         <TextBlock x:Name="NameTemplateHint"
-                                   Grid.Row="1"
-                                   Grid.Column="1"
-                                   FontSize="12"
-                                   TextWrapping="Wrap"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock x:Name="NamePreviewText"
                                    Grid.Row="2"
                                    Grid.Column="1"
+                                   Grid.ColumnSpan="2"
                                    FontSize="12"
-                                   TextTrimming="CharacterEllipsis"
-                                   Visibility="Collapsed"
+                                   TextWrapping="Wrap"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </Grid>
 

@@ -257,16 +257,16 @@ public sealed partial class MainWindow : Window
         ErrorBar.IsOpen = false;
         EmptyState.Visibility = Visibility.Collapsed;
         LoadedState.Visibility = Visibility.Visible;
-        UpdateNamePreview();
+        ApplyNameTemplate();
 
         StatusText.Text = $"Loaded {fileName} — {sheet.TrackCount} tracks from {sheet.Files.Count} source file(s)";
         Title = $"{albumTitle} — CueSplit";
         AppTitleBar.Title = Title;
     }
 
-    private void NameTemplateBox_TextChanged(object sender, TextChangedEventArgs e) => UpdateNamePreview();
+    private void PregapCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => ApplyNameTemplate();
 
-    private void PregapCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateNamePreview();
+    private void ApplyTemplateButton_Click(object sender, RoutedEventArgs e) => ApplyNameTemplate(showError: true);
 
     private PregapHandling SelectedPregap => PregapCombo.SelectedIndex switch
     {
@@ -278,9 +278,9 @@ public sealed partial class MainWindow : Window
     private string? SelectedNameTemplate =>
         string.IsNullOrWhiteSpace(NameTemplateBox.Text) ? null : NameTemplateBox.Text.Trim();
 
-    private void UpdateNamePreview()
+    private void ApplyNameTemplate(bool showError = false)
     {
-        if (_sheet is null || NamePreviewText is null)
+        if (_sheet is null)
         {
             return;
         }
@@ -292,18 +292,14 @@ public sealed partial class MainWindow : Window
             {
                 _tracks[i].FileName = plan.Tracks[i].OutputFileName;
             }
-
-            PlannedTrack? first = plan.Tracks.FirstOrDefault(t => t.Track.IsAudio);
-            NamePreviewText.Text = first is null
-                ? "No audio tracks to write."
-                : $"First file: {first.OutputFileName}";
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
-            NamePreviewText.Text = "This template cannot be applied to the current cue sheet.";
+            if (showError)
+            {
+                ShowMessage(InfoBarSeverity.Error, "Could not apply the name template", ex.Message);
+            }
         }
-
-        NamePreviewText.Visibility = Visibility.Visible;
     }
 
     private void OpenOutputButton_Click(object sender, RoutedEventArgs e)
@@ -722,6 +718,7 @@ public sealed partial class MainWindow : Window
         OpenButton.IsEnabled = !busy;
         BrowseButton.IsEnabled = !busy;
         NameTemplateBox.IsEnabled = !busy;
+        ApplyTemplateButton.IsEnabled = !busy;
         SplitButton.IsEnabled = !busy;
         PregapCombo.IsEnabled = !busy;
         OverwriteCheck.IsEnabled = !busy;
