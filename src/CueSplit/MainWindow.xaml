@@ -320,9 +320,9 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="40" />
                                     <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="220" />
+                                    <ColumnDefinition Width="160" />
+                                    <ColumnDefinition Width="80" />
                                 </Grid.ColumnDefinitions>
 
                                 <TextBlock Text="{x:Bind Number}"
@@ -346,7 +346,6 @@
                                            Text="{x:Bind SourceFile}"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                            FontSize="14"
-                                           MaxWidth="220"
                                            TextTrimming="CharacterEllipsis"
                                            VerticalAlignment="Center" />
 

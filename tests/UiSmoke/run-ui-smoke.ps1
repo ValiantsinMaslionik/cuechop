@@ -86,6 +86,18 @@ function Get-Texts([int]$procId) {
     return $all
 }
 
+function Get-TextElements([int]$procId, [string]$name) {
+    $cond = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)),
+        (New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $name)))
+    $all = @()
+    foreach ($w in Get-AppWindows $procId) {
+        $found = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+        for ($i = 0; $i -lt $found.Count; $i++) { $all += $found.Item($i) }
+    }
+    return $all
+}
+
 function Invoke-Element($el) {
     $pattern = $null
     if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
@@ -278,6 +290,14 @@ FILE "album.wav" WAVE
         }
         Write-Output "PASS header icon rendered $([int]$rect.Width)x$([int]$rect.Height)"
 
+        # Track list columns line up across rows regardless of cell text width.
+        $sourceCells = @(Get-TextElements $proc.Id 'album.wav')
+        if ($sourceCells.Count -ne 2) { throw "Expected 2 source file cells, got $($sourceCells.Count)" }
+        if ([Math]::Abs($sourceCells[0].Current.BoundingRectangle.X - $sourceCells[1].Current.BoundingRectangle.X) -gt 1) {
+            throw "Source file column is not aligned: X=$($sourceCells[0].Current.BoundingRectangle.X) vs $($sourceCells[1].Current.BoundingRectangle.X)"
+        }
+        Write-Output "PASS track list columns aligned"
+
         # Default output folder is the cue's own directory.
         $outBox = Find-ById $proc.Id 'OutputFolderBox' 10
         if ((Get-ElementValue $outBox).TrimEnd('\') -ne $root.TrimEnd('\')) {
@@ -315,7 +335,12 @@ FILE "album.wav" WAVE
             $texts = Get-Texts $proc.Id
             @($texts | Where-Object { $_ -eq 'Done ✓' }).Count -eq 2
         } 15 'two verified Done statuses'
-        Write-Output "PASS per-track statuses show Done ✓ (verified sample-exact)"
+        $statusCells = @(Get-TextElements $proc.Id 'Done ✓')
+        if ($statusCells.Count -ne 2) { throw "Expected 2 'Done ✓' status cells, got $($statusCells.Count)" }
+        if ([Math]::Abs($statusCells[0].Current.BoundingRectangle.X - $statusCells[1].Current.BoundingRectangle.X) -gt 1) {
+            throw "Status column is not aligned: X=$($statusCells[0].Current.BoundingRectangle.X) vs $($statusCells[1].Current.BoundingRectangle.X)"
+        }
+        Write-Output "PASS per-track statuses show Done ✓ (verified sample-exact) and stay aligned"
 
         $openOut = Find-ById $proc.Id 'OpenOutputButton' 15
         $null = Wait-Until { $openOut.Current.IsEnabled } 15 'OpenOutputButton enabled'
