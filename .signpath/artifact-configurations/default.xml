@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  SignPath artifact configuration for the CueSplit-unsigned workflow artifact.
-  The GitHub artifact is a ZIP containing the single published CueSplit.exe.
+  SignPath artifact configuration for the CueChop-unsigned workflow artifact.
+  The GitHub artifact is a ZIP containing the single published CueChop.exe.
   Paste this into the SignPath project's "default" artifact configuration.
 -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
   <zip-file>
-    <pe-file path="CueSplit.exe">
+    <pe-file path="CueChop.exe">
       <authenticode-sign />
     </pe-file>
   </zip-file>

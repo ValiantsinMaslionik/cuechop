@@ -1,6 +1,6 @@
-# CueSplit — Design & Architecture Spec
+# CueChop — Design & Architecture Spec
 
-This document is the authoritative description of how CueSplit is designed and built. It is the base for future updates and improvements: before changing behavior, update this spec (and `AGENTS.md`) in the same change set.
+This document is the authoritative description of how CueChop is designed and built. It is the base for future updates and improvements: before changing behavior, update this spec (and `AGENTS.md`) in the same change set.
 
 Related documents:
 
@@ -11,7 +11,7 @@ Related documents:
 
 ## 1. Purpose & scope
 
-CueSplit is a Windows desktop app that splits a single-file audio album (FLAC, WAV, AIFF, MP3, …) into per-track files using a `.cue` sheet.
+CueChop is a Windows desktop app that splits a single-file audio album (FLAC, WAV, AIFF, MP3, …) into per-track files using a `.cue` sheet.
 
 **Hard requirements (non-negotiable invariants):**
 
@@ -26,15 +26,15 @@ CueSplit is a Windows desktop app that splits a single-file audio album (FLAC, W
 
 ```
 ┌───────────────────────────────────────────────────────────────┐
-│ src/CueSplit  (WinUI 3 app, net10.0-windows10.0.19041.0)      │
+│ src/CueChop  (WinUI 3 app, net10.0-windows10.0.19041.0)      │
 │  MainWindow.xaml(.cs)   window, options, track list, batch     │
 │  TrackItem.cs           observable row model                   │
 │  App.xaml(.cs)          launch, command-line cue paths         │
-│  Assets/cuesplit.ico    app icon                               │
+│  Assets/cuechop.ico    app icon                               │
 └──────────────────────────────┬────────────────────────────────┘
                                │ references
 ┌──────────────────────────────▼────────────────────────────────┐
-│ src/CueSplit.Core  (platform-neutral library, net10.0)         │
+│ src/CueChop.Core  (platform-neutral library, net10.0)         │
 │  Cue model & parser    CueParser, CueSheet, CueFile, CueTrack  │
 │  Planning & naming     SplitPlanner, TrackFileNameBuilder      │
 │  Orchestration         SplitService, SplitOptions, SplitResult │
@@ -42,15 +42,15 @@ CueSplit is a Windows desktop app that splits a single-file audio album (FLAC, W
 └──────────────────────────────┬────────────────────────────────┘
                                │ tested by
 ┌──────────────────────────────▼────────────────────────────────┐
-│ tests/CueSplit.Core.Tests   xUnit unit + integration tests     │
+│ tests/CueChop.Core.Tests   xUnit unit + integration tests     │
 │ tests/UiSmoke               PowerShell UI Automation smoke     │
 └────────────────────────────────────────────────────────────────┘
 ```
 
 **Dependency rules**
 
-- `CueSplit.Core` is UI-free and platform-neutral (`net10.0`). It never references WinUI, Windows App SDK, or any UI package. Everything in it must be testable without a window.
-- `CueSplit` (the app) depends only on `CueSplit.Core`, `Microsoft.WindowsAppSDK.WinUI`, and `Microsoft.WindowsAppSDK.DWrite`.
+- `CueChop.Core` is UI-free and platform-neutral (`net10.0`). It never references WinUI, Windows App SDK, or any UI package. Everything in it must be testable without a window.
+- `CueChop` (the app) depends only on `CueChop.Core`, `Microsoft.WindowsAppSDK.WinUI`, and `Microsoft.WindowsAppSDK.DWrite`.
 - The app owns all UI, settings persistence paths, and process/Explorer launching. Core owns all audio, parsing, planning, and orchestration logic.
 
 ---
@@ -58,8 +58,8 @@ CueSplit is a Windows desktop app that splits a single-file audio album (FLAC, W
 ## 3. Solution layout
 
 ```
-CueSplit.slnx
-├── src/CueSplit.Core/
+CueChop.slnx
+├── src/CueChop.Core/
 │   ├── CueParser.cs, CueSheet.cs, CueFile.cs, CueTrack.cs, CueIndex.cs,
 │   │   CueTime.cs, CueParseException.cs           # cue model & parsing
 │   ├── SplitPlanner.cs, PlannedTrack.cs, SplitPlan.cs,
@@ -75,11 +75,11 @@ CueSplit.slnx
 │       ├── FfmpegAudioSplitter.cs, FfmpegLocator.cs, FfmpegTools.cs,
 │       │   MacLocator.cs, ApeExtradata.cs, ApeTagWriter.cs, StagedOutput.cs, ExecutableLocator.cs
 │       └── Ffmpeg/     IProcessRunner, SystemProcessRunner
-├── src/CueSplit/
+├── src/CueChop/
 │   ├── App.xaml(.cs), MainWindow.xaml(.cs), TrackItem.cs, Program.cs
-│   ├── Assets/cuesplit.ico, cuesplit-icon.png
+│   ├── Assets/cuechop.ico, cuechop-icon.png
 │   └── Properties/PublishProfiles/Standard-win-x64.pubxml
-├── tests/CueSplit.Core.Tests/          # xUnit, per-component classes
+├── tests/CueChop.Core.Tests/          # xUnit, per-component classes
 ├── tests/UiSmoke/run-ui-smoke.ps1      # UI Automation smoke suite
 ├── .signpath/artifact-configurations/default.xml  # SignPath signing config
 ├── docs/ARCHITECTURE.md                # this document
@@ -193,7 +193,7 @@ public interface IAudioSplitter
 - `TrackProgressStage` — `Splitting` or `Verifying`; `TrackProgress(Stage, Fraction)` is the per-track progress payload with fraction within the stage.
 
 - `AudioSourceInfo`: `FilePath`, `TotalSamples` (frames), `SampleRate`, `Channels`, `BitsPerSample` (0 when n/a), `Codec`, and canonical `Tags`.
-- Backends must never modify the source. Writes are staged in a temporary `.cuesplit-<guid>.tmp<ext>` file beside the destination and moved over the final path only after the write and optional verification succeed; failures clean up the staged file and leave any pre-existing output untouched.
+- Backends must never modify the source. Writes are staged in a temporary `.cuechop-<guid>.tmp<ext>` file beside the destination and moved over the final path only after the write and optional verification succeed; failures clean up the staged file and leave any pre-existing output untouched.
 
 **PCM backend** (`PcmAudioSplitter` + `Pcm/`)
 
@@ -229,7 +229,7 @@ Canonical keys: `title`, `artist`, `album`, `album_artist`, `genre`, `date`, `tr
 
 `MainWindow` is a single window with a custom `TitleBar` (`ExtendsContentIntoTitleBar` + `SetTitleBar(AppTitleBar)`), a `MicaBackdrop`, and these areas:
 
-1. **Header** — app icon (`AppIconImage`, `Assets/cuesplit-icon.png`, square and sized to the title/description block height), `CueSplit` title link (`AppLink`, opens `https://github.com/ValiantsinMaslionik/cuesplit`), `Open .cue sheet` (accent button, multi-select picker).
+1. **Header** — app icon (`AppIconImage`, `Assets/cuechop-icon.png`, square and sized to the title/description block height), `CueChop` title link (`AppLink`, opens `https://github.com/ValiantsinMaslionik/cuechop`), `Open .cue sheet` (accent button, multi-select picker).
 2. **Error banner** — `ErrorBar` `InfoBar` for parse/pre-flight errors (1-based line number for parse failures).
 3. **Empty state** / **Loaded state** (mutually exclusive grids).
 4. **Loaded state**:
@@ -251,7 +251,7 @@ Track statuses: `Queued`, `Starting…`, `Splitting…`, `Verifying…` (when th
 
 ### 5.2 Inputs & the batch queue
 
-- Opening: file picker (multi-select), drag & drop (multiple `.cue` files, or the first dropped file), or command line (`CueSplit.exe a.cue b.cue …`). All flow through `OpenCueSheets(paths)`.
+- Opening: file picker (multi-select), drag & drop (multiple `.cue` files, or the first dropped file), or command line (`CueChop.exe a.cue b.cue …`). All flow through `OpenCueSheets(paths)`.
 - `OpenCueSheets` loads the first sheet (`LoadSheet`), queues the rest in `_batchQueue`, and shows `BatchBar` ("N more cue sheets are queued — each splits into its own folder next to its cue", with `Clear queue`). A single-cue open clears the queue.
 - `LoadSheet` parses, repopulates the track list, resets per-run UI (only when not busy), and applies the current name template.
 - **Batch split** (`StartBatchSplitAsync`): iterates the queue, `LoadSheet`s each cue, splits into that cue's own directory with the shared template/overwrite/verify settings (pregap audio always removed), reports combined progress (`(sheetIndex + OverallFraction) / sheetCount`) and per-sheet statuses, and summarizes failures. `Open folder` is only offered after single-sheet runs (a batch has many folders).
@@ -262,7 +262,7 @@ Track statuses: `Queued`, `Starting…`, `Splitting…`, `Verifying…` (when th
 
 ### 5.4 Settings persistence
 
-No settings are persisted today. Future persisted settings (e.g. the name template) should live in `%LOCALAPPDATA%\CueSplit`, e.g. `settings.txt`.
+No settings are persisted today. Future persisted settings (e.g. the name template) should live in `%LOCALAPPDATA%\CueChop`, e.g. `settings.txt`.
 
 ### 5.5 Threading & async model
 
@@ -280,7 +280,7 @@ No settings are persisted today. Future persisted settings (e.g. the name templa
 
 ### 5.7 Icon
 
-`Assets/cuesplit.ico` (multi-size; source drawing `Assets/cuesplit-icon.png`, also bundled as Content for the header image) is set as `<ApplicationIcon>` (exe icon) and at runtime via `AppWindow.SetIcon`. The runtime lookup tries, in order: `AppContext.BaseDirectory\Assets\cuesplit.ico`, `AppContext.BaseDirectory\cuesplit.ico`, exe-dir variants. This matters because single-file publish extracts bundled content (keeping its relative `Assets\` path) to `%TEMP%\.net\CueSplit\<hash>\`, and `AppContext.BaseDirectory` points at the extraction root. Failure to load the icon is swallowed (cosmetic only).
+`Assets/cuechop.ico` (multi-size; source drawing `Assets/cuechop-icon.png`, also bundled as Content for the header image) is set as `<ApplicationIcon>` (exe icon) and at runtime via `AppWindow.SetIcon`. The runtime lookup tries, in order: `AppContext.BaseDirectory\Assets\cuechop.ico`, `AppContext.BaseDirectory\cuechop.ico`, exe-dir variants. This matters because single-file publish extracts bundled content (keeping its relative `Assets\` path) to `%TEMP%\.net\CueChop\<hash>\`, and `AppContext.BaseDirectory` points at the extraction root. Failure to load the icon is swallowed (cosmetic only).
 
 ---
 
@@ -318,19 +318,19 @@ Write track → backend reports `Verifying` (UI status column shows `Verifying�
 
 ### 8.1 Projects
 
-- `CueSplit.Core` — `net10.0`, `Nullable`, `ImplicitUsings`, `InternalsVisibleTo CueSplit.Core.Tests`. No external packages.
-- `CueSplit` — `net10.0-windows10.0.19041.0`, `RuntimeIdentifier win-x64`, `UseWinUI`, `WindowsPackageType=None` (unpackaged), `WindowsAppSDKSelfContained=true` (dev builds stay framework-dependent for speed; the publish profile sets `SelfContained=true`), `EnableMsixTooling` (required for `resources.pri` embedding), `<ApplicationIcon>Assets\cuesplit.ico</ApplicationIcon>`, `DISABLE_XAML_GENERATED_MAIN` (custom entry point), and a `BuildNumber` property that defaults to `$(Version)`. References `Microsoft.WindowsAppSDK.WinUI` + `.DWrite` **instead of the metapackage** (the metapackage drags in unused AI/ML/Search/Widgets native payload).
-- `tests/CueSplit.Core.Tests` — xUnit, references Core only.
+- `CueChop.Core` — `net10.0`, `Nullable`, `ImplicitUsings`, `InternalsVisibleTo CueChop.Core.Tests`. No external packages.
+- `CueChop` — `net10.0-windows10.0.19041.0`, `RuntimeIdentifier win-x64`, `UseWinUI`, `WindowsPackageType=None` (unpackaged), `WindowsAppSDKSelfContained=true` (dev builds stay framework-dependent for speed; the publish profile sets `SelfContained=true`), `EnableMsixTooling` (required for `resources.pri` embedding), `<ApplicationIcon>Assets\cuechop.ico</ApplicationIcon>`, `DISABLE_XAML_GENERATED_MAIN` (custom entry point), and a `BuildNumber` property that defaults to `$(Version)`. References `Microsoft.WindowsAppSDK.WinUI` + `.DWrite` **instead of the metapackage** (the metapackage drags in unused AI/ML/Search/Widgets native payload).
+- `tests/CueChop.Core.Tests` — xUnit, references Core only.
 
 ### 8.2 Publish profile
 
 | Profile | Command | Output |
 |---|---|---|
-| `Standard-win-x64.pubxml` | `dotnet publish src/CueSplit/CueSplit.csproj -p:PublishProfile=Standard-win-x64` | a **single self-contained `CueSplit.exe`** in `bin\publish\win-x64\` (~71 MB, compressed — bundles the .NET runtime and the Windows App SDK; no install needed). Settings: `PublishSingleFile`, `SelfContained=true`, `EnableCompressionInSingleFile=true`, `IncludeNativeLibrariesForSelfExtract` (the WASDK single-file targets enable `IncludeAllContentForSelfExtract` themselves and require it for WinUI SxS DLL redirection; `NoWarn=NETSDK1244` suppresses the legacy-mode warning until WASDK supports in-memory publishing; the bundled content and native DLLs self-extract to `%TEMP%\.net\CueSplit` at launch), `WindowsAppSDKSelfContained=true`, `EnableMsixTooling=true`, symbols off, referenced-project PDBs excluded. A `ZipPublishOutput` target (`AfterTargets="Publish"`, `Compress-Archive`) writes `bin\publish\CueSplit-$(BuildNumber)-win-x64.zip` containing only the exe. |
+| `Standard-win-x64.pubxml` | `dotnet publish src/CueChop/CueChop.csproj -p:PublishProfile=Standard-win-x64` | a **single self-contained `CueChop.exe`** in `bin\publish\win-x64\` (~71 MB, compressed — bundles the .NET runtime and the Windows App SDK; no install needed). Settings: `PublishSingleFile`, `SelfContained=true`, `EnableCompressionInSingleFile=true`, `IncludeNativeLibrariesForSelfExtract` (the WASDK single-file targets enable `IncludeAllContentForSelfExtract` themselves and require it for WinUI SxS DLL redirection; `NoWarn=NETSDK1244` suppresses the legacy-mode warning until WASDK supports in-memory publishing; the bundled content and native DLLs self-extract to `%TEMP%\.net\CueChop` at launch), `WindowsAppSDKSelfContained=true`, `EnableMsixTooling=true`, symbols off, referenced-project PDBs excluded. A `ZipPublishOutput` target (`AfterTargets="Publish"`, `Compress-Archive`) writes `bin\publish\CueChop-$(BuildNumber)-win-x64.zip` containing only the exe. |
 
 ### 8.3 Versioning
 
-Build number format **`YYMM.NN`**: last two digits of the year, two-digit month, sequential build counter within the month (starts at 01). The manually triggered **Publish** workflow computes `NN` as the number of successful non-PR-check workflow runs created this month + 1 (merge builds and previous publishes; failed runs and PR checks never consume numbers) and publishes with `-p:Version=YY.MM.NN -p:InformationalVersion=YYMM.NN -p:BuildNumber=YYMM.NN`; `IncludeSourceRevisionInInformationalVersion=false` keeps `ProductVersion` exactly `YYMM.NN` (no `+commit` suffix). The zip and the uploaded artifact are named `CueSplit-YYMM.NN-win-x64`. Local publishes default `BuildNumber=$(Version)` (1.0.0).
+Build number format **`YYMM.NN`**: last two digits of the year, two-digit month, sequential build counter within the month (starts at 01). The manually triggered **Publish** workflow computes `NN` as the number of successful non-PR-check workflow runs created this month + 1 (merge builds and previous publishes; failed runs and PR checks never consume numbers) and publishes with `-p:Version=YY.MM.NN -p:InformationalVersion=YYMM.NN -p:BuildNumber=YYMM.NN`; `IncludeSourceRevisionInInformationalVersion=false` keeps `ProductVersion` exactly `YYMM.NN` (no `+commit` suffix). The zip and the uploaded artifact are named `CueChop-YYMM.NN-win-x64`. Local publishes default `BuildNumber=$(Version)` (1.0.0).
 
 **Release signing**: on `main`, when the SignPath repository variables are configured (`SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG` plus secret `SIGNPATH_API_TOKEN`), the workflow uploads the exe as a workflow artifact, signs it with SignPath (`default` artifact configuration in `.signpath/artifact-configurations/default.xml`, policy in `docs/CODE_SIGNING.md`), verifies the Authenticode signature with `Get-AuthenticodeSignature`, and repacks the zip around the signed exe. Without those variables the release is published unsigned. **Release notes** always include app changes, the zip's SHA-256, first-run SmartScreen/`Unblock-File` instructions, the code signing policy link, and whether the build was signed.
 
@@ -342,7 +342,7 @@ Windows 10 1809+ / 11, x64. The published exe is fully self-contained — the .N
 
 ## 9. Testing strategy
 
-- **Unit tests** (`tests/CueSplit.Core.Tests`, 298 tests, 0 warnings): per-component classes — `CueParserTests` (encodings, quoting, multi-`FILE`, `INDEX 00/01`, duplicates/backwards/invalid times), `CueTimeTests`, `SplitPlannerTests` (all pregap modes, collisions, extensions), `TrackFileNameBuilderTests` (tokens, sanitization, reserved names, length cap), `SplitServiceTests` (fake splitter: happy path, metadata, progress, per-track failures, cancellation, pre-flight errors, verification flags), `PcmAudioSplitterTests` (WAV PCM/float/extensible, AIFF/AIFC, odd padding, tags, verification), `FfmpegAudioSplitterTests` (argument construction, progress parsing, codec strategy, error handling, verification logic), `FfmpegLocatorTests`.
+- **Unit tests** (`tests/CueChop.Core.Tests`, 298 tests, 0 warnings): per-component classes — `CueParserTests` (encodings, quoting, multi-`FILE`, `INDEX 00/01`, duplicates/backwards/invalid times), `CueTimeTests`, `SplitPlannerTests` (all pregap modes, collisions, extensions), `TrackFileNameBuilderTests` (tokens, sanitization, reserved names, length cap), `SplitServiceTests` (fake splitter: happy path, metadata, progress, per-track failures, cancellation, pre-flight errors, verification flags), `PcmAudioSplitterTests` (WAV PCM/float/extensible, AIFF/AIFC, odd padding, tags, verification), `FfmpegAudioSplitterTests` (argument construction, progress parsing, codec strategy, error handling, verification logic), `FfmpegLocatorTests`.
 - **Integration tests** (`FfmpegIntegrationTests`): real ffmpeg end-to-end through `SplitService` (FLAC sample-exact + verify, MP3 stream copy, mismatch detection). Every test returns immediately when `FfmpegLocator.Locate()` is `null`, so the suite stays green on machines without ffmpeg.
 - **UI smoke suite** (`tests/UiSmoke/run-ui-smoke.ps1`): PowerShell UI Automation driving the real app (`System.Windows.Automation`, elements located by `AutomationId`). Scenarios: single cue (default output folder = cue dir, template + Apply, `Done ✓` statuses, Open folder), pregap removal with exact duration checks (RIFF-chunk parsing — app-written WAVs have a `LIST INFO` chunk before `data`), multi-`FILE` sheets, batch splitting (banner, per-cue outputs, completion status), FLAC verified (`Verifying…` status observed) vs MP3 unverified, and APE verified when `MAC.exe` is installed (skipped otherwise). The script deletes its temp work dir.
   - Gotcha: the `.ps1` must stay **UTF-8 with BOM** — Windows PowerShell 5.1 otherwise misreads the non-ASCII `✓`/`—` characters.
@@ -367,7 +367,7 @@ Windows 10 1809+ / 11, x64. The published exe is fully self-contained — the .N
 - **New audio backend**: implement `IAudioSplitter`, add it to `BuildSplitters()` in `MainWindow` (and to `SplitServiceTests` fixtures). Keep `CanHandle` cheap and content-based; keep "source never modified" and partial-output cleanup.
 - **New compressed codec**: add to `ReencodeCodecs` (lossless, sample-accurate) or `CopyCodecs` (frame-oriented) in `FfmpegAudioSplitter`; extend `SplitPlanner.MapFileType` if the cue `FILE` type should map to an extension.
 - **New name-template token**: extend `TryExpandToken` in `TrackFileNameBuilder`; keep unknown tokens literal and sanitization last. Update the hint text in `MainWindow` and tests.
-- **New persisted setting** (e.g. name template, output dir, overwrite): add a store in `%LOCALAPPDATA%\CueSplit` following a robust-load/atomic-save pattern; add a checkbox/field in the options card, wire it into `SplitOptions` at `StartSplitAsync`/`StartBatchSplitAsync`.
+- **New persisted setting** (e.g. name template, output dir, overwrite): add a store in `%LOCALAPPDATA%\CueChop` following a robust-load/atomic-save pattern; add a checkbox/field in the options card, wire it into `SplitOptions` at `StartSplitAsync`/`StartBatchSplitAsync`.
 - **Batch improvements**: per-sheet output override, a queued-sheets list, per-sheet failure retry. The queue model (`_batchQueue` + `UpdateBatchBanner` + `StartBatchSplitAsync`) is the place to extend.
 - **Verification for frame formats**: compare durations/lengths within the known ±1-frame tolerance (currently skipped entirely).
 - **New UI automation coverage**: add a scenario function to `tests/UiSmoke/run-ui-smoke.ps1`; new interactive controls must have stable `AutomationId`s (`x:Name` is enough for most WinUI controls).

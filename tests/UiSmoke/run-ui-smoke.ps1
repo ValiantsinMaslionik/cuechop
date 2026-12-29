@@ -1,11 +1,11 @@
 ﻿<#
-    End-to-end UI smoke suite for cuesplit, driven through Windows UI Automation.
+    End-to-end UI smoke suite for cuechop, driven through Windows UI Automation.
 
     Usage:
-        powershell -NoProfile -ExecutionPolicy Bypass -File tests\UiSmoke\run-ui-smoke.ps1 -Exe <path\to\CueSplit.exe>
+        powershell -NoProfile -ExecutionPolicy Bypass -File tests\UiSmoke\run-ui-smoke.ps1 -Exe <path\to\CueChop.exe>
 
     Parameters:
-        -Exe       Full path to CueSplit.exe (Debug, single-file, or Native AOT build).
+        -Exe       Full path to CueChop.exe (Debug, single-file, or Native AOT build).
         -WorkDir   Temporary scratch directory (defaults to a fresh folder under %TEMP%).
         -FfmpegDir Directory with ffmpeg.exe/ffprobe.exe (used to generate MP3/FLAC fixtures and
                    verify them; scenarios needing ffmpeg are skipped when it is not found).
@@ -24,7 +24,7 @@
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
-    [string]$WorkDir = (Join-Path $env:TEMP ('cuesplit-ui-smoke-' + [Guid]::NewGuid().ToString('N'))),
+    [string]$WorkDir = (Join-Path $env:TEMP ('cuechop-ui-smoke-' + [Guid]::NewGuid().ToString('N'))),
     [string]$FfmpegDir = 'd:\apps\ffmpeg-9.1-full_build\bin'
 )
 
@@ -295,10 +295,10 @@ FILE "album.wav" WAVE
         $null = Wait-Until { $split.Current.IsEnabled } 30 'Split enabled'
 
         $link = Find-ById $proc.Id 'AppLink' 10
-        if ($link.Current.Name -ne 'CueSplit' -or $link.Current.ControlType -ne [System.Windows.Automation.ControlType]::Hyperlink) {
+        if ($link.Current.Name -ne 'CueChop' -or $link.Current.ControlType -ne [System.Windows.Automation.ControlType]::Hyperlink) {
             throw "App header link unexpected: name='$($link.Current.Name)' type=$($link.Current.ControlType.ProgrammaticName)"
         }
-        Write-Output "PASS header shows linked CueSplit label"
+        Write-Output "PASS header shows linked CueChop label"
 
         $icon = Find-ById $proc.Id 'AppIconImage' 10
         $rect = $icon.Current.BoundingRectangle
@@ -734,7 +734,7 @@ FILE "album.ape" APE
 # ---------- main ----------
 
 try {
-    if (-not (Test-Path $Exe)) { throw "CueSplit.exe not found: $Exe" }
+    if (-not (Test-Path $Exe)) { throw "CueChop.exe not found: $Exe" }
     New-Item -ItemType Directory $WorkDir | Out-Null
     # Resolve 8.3 short paths (e.g. RUNNER~1 in CI) so path assertions match the app's long paths.
     $WorkDir = (Get-Item -LiteralPath $WorkDir).FullName

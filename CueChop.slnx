@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CueChop.Core/CueChop.Core.csproj" />
+    <Project Path="src/CueChop/CueChop.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CueChop.Core.Tests/CueChop.Core.Tests.csproj" />
+  </Folder>
+</Solution>
