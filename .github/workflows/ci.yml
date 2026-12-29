@@ -28,11 +28,11 @@ jobs:
           dotnet-version: '10.0.x'
 
       - name: Build (Release)
-        run: dotnet build CueSplit.slnx -c Release
+        run: dotnet build CueChop.slnx -c Release
 
       # Integration test classes are marked [Trait("Category", "Integration")];
       # they need ffmpeg/ffprobe and Monkey's Audio (MAC.exe) and simply return
       # early when those tools are missing, so exclude them here. They run only
       # in the PR check workflow where the tools are installed.
       - name: Unit tests (Release)
-        run: dotnet test CueSplit.slnx -c Release --no-build --filter "Category!=Integration"
+        run: dotnet test CueChop.slnx -c Release --no-build --filter "Category!=Integration"

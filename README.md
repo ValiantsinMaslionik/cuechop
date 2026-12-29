@@ -1,9 +1,9 @@
-# CueSplit — CUE Sheet Audio Splitter for Windows
+# CueChop — CUE Sheet Audio Splitter for Windows
 
 **Split a single-file album (FLAC, WAV, AIFF, MP3, APE, …) into perfectly tagged individual tracks with a `.cue` sheet — free, open source, and lossless.**
 
 Bought or downloaded an album that came as a single audio file with a little `.cue` sheet beside it?
-cuesplit is a free, open-source cue sheet splitter for Windows 10 and 11. It reads the sheet and splits the album into separate, neatly named and tagged track files — cleanly, quickly, and without touching the original file.
+cuechop is a free, open-source cue sheet splitter for Windows 10 and 11. It reads the sheet and splits the album into separate, neatly named and tagged track files — cleanly, quickly, and without touching the original file.
 
 - **No quality loss.** Every track keeps its original format and stays bit-identical to the source audio. PCM and lossless cuts (WAV, AIFF, FLAC, ALAC, WavPack, TTA, APE) are verified sample-perfect after writing.
 - **Ready for your music player.** Tracks are named neatly and tagged with title, artist, album, genre, date, and track number, taken from the cue sheet (and the audio file's own tags when the sheet is silent).
@@ -12,14 +12,14 @@ cuesplit is a free, open-source cue sheet splitter for Windows 10 and 11. It rea
 
 ## Download
 
-Every published build is available as a GitHub Release tagged `vYYMM.NN`. Open the [Releases page](https://github.com/ValiantsinMaslionik/cuesplit/releases/latest), choose the latest release, and download the `CueSplit-YYMM.NN-win-x64.zip` asset. The archive contains a single self-contained `CueSplit.exe` — extract it anywhere and run it; no installer or .NET runtime is needed. Each release page lists the zip's SHA-256 checksum.
+Every published build is available as a GitHub Release tagged `vYYMM.NN`. Open the [Releases page](https://github.com/ValiantsinMaslionik/cuechop/releases/latest), choose the latest release, and download the `CueChop-YYMM.NN-win-x64.zip` asset. The archive contains a single self-contained `CueChop.exe` — extract it anywhere and run it; no installer or .NET runtime is needed. Each release page lists the zip's SHA-256 checksum.
 
-Windows SmartScreen may warn that the app is unrecognized until download reputation builds. Verify the SHA-256 checksum, then either right-click `CueSplit.exe` → **Properties** → check **Unblock** → **OK**, or run `Unblock-File .\CueSplit.exe` in PowerShell.
+Windows SmartScreen may warn that the app is unrecognized until download reputation builds. Verify the SHA-256 checksum, then either right-click `CueChop.exe` → **Properties** → check **Unblock** → **OK**, or run `Unblock-File .\CueChop.exe` in PowerShell.
 
 You can also download the latest release from the command line with the [GitHub CLI](https://cli.github.com):
 
 ```powershell
-gh release download --repo ValiantsinMaslionik/cuesplit --pattern "CueSplit-*-win-x64.zip"
+gh release download --repo ValiantsinMaslionik/cuechop --pattern "CueChop-*-win-x64.zip"
 ```
 
 ## Requirements
@@ -32,13 +32,13 @@ Split FLAC, WAV, AIFF, MP3, AAC, Opus, ALAC, WavPack, TTA, and APE albums on Win
 
 ## Splitting APE (Monkey's Audio) albums
 
-APE is supported, but ffmpeg can only decode APE — it cannot write `.ape` files. CueSplit therefore uses the free, open-source [Monkey's Audio](https://www.monkeysaudio.com/) command-line encoder `MAC.exe` to write the split tracks back in APE format, so every output track stays a real `.ape` file.
+APE is supported, but ffmpeg can only decode APE — it cannot write `.ape` files. CueChop therefore uses the free, open-source [Monkey's Audio](https://www.monkeysaudio.com/) command-line encoder `MAC.exe` to write the split tracks back in APE format, so every output track stays a real `.ape` file.
 
 1. Install [Monkey's Audio](https://www.monkeysaudio.com/download.html).
-2. Make sure [ffmpeg](https://ffmpeg.org) is installed as well — CueSplit uses it to probe and decode the source APE.
+2. Make sure [ffmpeg](https://ffmpeg.org) is installed as well — CueChop uses it to probe and decode the source APE.
 3. Open the album's `.cue` sheet and press **Split** as usual; the tracks are written as `.ape` files.
 
-CueSplit finds `MAC.exe` automatically in the default Monkey's Audio install folder, beside `CueSplit.exe`, or on `PATH`. If `MAC.exe` is missing, the split stops before writing anything and shows an error with the download link.
+CueChop finds `MAC.exe` automatically in the default Monkey's Audio install folder, beside `CueChop.exe`, or on `PATH`. If `MAC.exe` is missing, the split stops before writing anything and shows an error with the download link.
 
 Notes:
 
@@ -53,10 +53,10 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 - **Committers and reviewers:** [Valiantsin Maslionik](https://github.com/ValiantsinMaslionik)
 - **Approvers:** [Valiantsin Maslionik](https://github.com/ValiantsinMaslionik)
 
-Release builds of `CueSplit.exe` are built from this repository by the `Publish` GitHub Actions workflow on GitHub-hosted runners and signed through SignPath; each signing request is approved manually by the maintainer. The private key is held in SignPath's HSM. See [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md) for the build process and setup details.
+Release builds of `CueChop.exe` are built from this repository by the `Publish` GitHub Actions workflow on GitHub-hosted runners and signed through SignPath; each signing request is approved manually by the maintainer. The private key is held in SignPath's HSM. See [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md) for the build process and setup details.
 
 **Privacy policy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
 
 ## License
 
-cuesplit is free and open-source software licensed under the [GNU General Public License v3.0](LICENSE) (GPLv3). You are free to use, study, share, and modify it; derivative works must be distributed under the same license.
+cuechop is free and open-source software licensed under the [GNU General Public License v3.0](LICENSE) (GPLv3). You are free to use, study, share, and modify it; derivative works must be distributed under the same license.

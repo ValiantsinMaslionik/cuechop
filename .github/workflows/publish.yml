@@ -45,12 +45,12 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "Build number: $build"
 
-      # Self-contained single-file publish: one compressed CueSplit.exe bundling the .NET
+      # Self-contained single-file publish: one compressed CueChop.exe bundling the .NET
       # runtime and the Windows App SDK (no runtime install needed). The profile zips it as
-      # CueSplit-<BuildNumber>-win-x64.zip next to the publish folder.
+      # CueChop-<BuildNumber>-win-x64.zip next to the publish folder.
       - name: Publish standard exe (single file, self-contained)
         run: >
-          dotnet publish src/CueSplit/CueSplit.csproj
+          dotnet publish src/CueChop/CueChop.csproj
           -p:PublishProfile=Standard-win-x64
           -p:Version=${{ steps.version.outputs.version }}
           -p:BuildNumber=${{ steps.version.outputs.build }}
@@ -64,8 +64,8 @@ jobs:
         if: ${{ github.ref == 'refs/heads/main' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
         uses: actions/upload-artifact@v7
         with:
-          name: CueSplit-unsigned
-          path: src/CueSplit/bin/publish/win-x64/CueSplit.exe
+          name: CueChop-unsigned
+          path: src/CueChop/bin/publish/win-x64/CueChop.exe
           if-no-files-found: error
           retention-days: 1
 
@@ -82,7 +82,7 @@ jobs:
           github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 1200
-          output-artifact-directory: src/CueSplit/bin/publish/signed
+          output-artifact-directory: src/CueChop/bin/publish/signed
 
       # Swap in the signed exe, verify its Authenticode signature, and repack the release
       # zip so the attached archive contains the signed executable.
@@ -90,21 +90,21 @@ jobs:
         if: steps.signpath.outcome == 'success'
         shell: pwsh
         run: |
-          $exe = 'src/CueSplit/bin/publish/win-x64/CueSplit.exe'
-          Copy-Item 'src/CueSplit/bin/publish/signed/CueSplit.exe' $exe -Force
+          $exe = 'src/CueChop/bin/publish/win-x64/CueChop.exe'
+          Copy-Item 'src/CueChop/bin/publish/signed/CueChop.exe' $exe -Force
           $signature = Get-AuthenticodeSignature $exe
           if ($signature.Status -ne 'Valid') {
-            throw "CueSplit.exe signature is not valid: $($signature.Status) $($signature.StatusMessage)"
+            throw "CueChop.exe signature is not valid: $($signature.Status) $($signature.StatusMessage)"
           }
           Write-Host "Signed by $($signature.SignerCertificate.Subject)"
           $build = '${{ steps.version.outputs.build }}'
-          Compress-Archive -Path $exe -DestinationPath "src/CueSplit/bin/publish/CueSplit-$build-win-x64.zip" -Force
+          Compress-Archive -Path $exe -DestinationPath "src/CueChop/bin/publish/CueChop-$build-win-x64.zip" -Force
 
-      - name: Upload zip (contains the single CueSplit.exe)
+      - name: Upload zip (contains the single CueChop.exe)
         uses: actions/upload-artifact@v7
         with:
-          name: CueSplit-${{ steps.version.outputs.build }}-win-x64
-          path: src/CueSplit/bin/publish/CueSplit-${{ steps.version.outputs.build }}-win-x64.zip
+          name: CueChop-${{ steps.version.outputs.build }}-win-x64
+          path: src/CueChop/bin/publish/CueChop-${{ steps.version.outputs.build }}-win-x64.zip
 
       # Publish the build as a GitHub Release, tagged v<build>, with the zip attached.
       # Release notes list only app changes (commits touching src/ since the previous
@@ -116,7 +116,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $build = '${{ steps.version.outputs.build }}'
-          $zip = "src/CueSplit/bin/publish/CueSplit-$build-win-x64.zip"
+          $zip = "src/CueChop/bin/publish/CueChop-$build-win-x64.zip"
           $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
           $prev = git describe --tags --abbrev=0 --match 'v*' 2>$null
           if ($LASTEXITCODE -ne 0) { $prev = $null }
@@ -137,7 +137,7 @@ jobs:
 
           ## Download
 
-          `CueSplit-{{BUILD}}-win-x64.zip` contains the single self-contained `CueSplit.exe` — extract it and run; no installer or .NET runtime is needed.
+          `CueChop-{{BUILD}}-win-x64.zip` contains the single self-contained `CueChop.exe` — extract it and run; no installer or .NET runtime is needed.
 
           SHA-256 (zip): `{{HASH}}`
 
@@ -145,12 +145,12 @@ jobs:
 
           Windows SmartScreen may warn that the app is unrecognized until download reputation builds. Verify the SHA-256 checksum above, then either:
 
-          - right-click `CueSplit.exe` → Properties → check **Unblock** → OK, or
-          - run `Unblock-File .\CueSplit.exe` in PowerShell.
+          - right-click `CueChop.exe` → Properties → check **Unblock** → OK, or
+          - run `Unblock-File .\CueChop.exe` in PowerShell.
 
           ## Code signing policy
 
-          Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). {{SIGNATURE}} See the [code signing policy](https://github.com/ValiantsinMaslionik/cuesplit/blob/main/docs/CODE_SIGNING.md).
+          Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). {{SIGNATURE}} See the [code signing policy](https://github.com/ValiantsinMaslionik/cuechop/blob/main/docs/CODE_SIGNING.md).
           '@
           $notes = $notes.Replace('{{CHANGES}}', $changes).Replace('{{BUILD}}', $build).Replace('{{HASH}}', $hash).Replace('{{SIGNATURE}}', $signatureStatus)
           $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
@@ -159,5 +159,5 @@ jobs:
             $zip `
             --repo "$env:GITHUB_REPOSITORY" `
             --target "$env:GITHUB_SHA" `
-            --title "CueSplit $build" `
+            --title "CueChop $build" `
             --notes-file $notesFile

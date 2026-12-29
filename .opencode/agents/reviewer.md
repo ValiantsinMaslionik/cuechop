@@ -1,5 +1,5 @@
 ---
-description: Reviews changes in cuesplit for correctness, data safety, and missing tests. Read-only.
+description: Reviews changes in cuechop for correctness, data safety, and missing tests. Read-only.
 mode: subagent
 color: "#6ba4ff"
 permissions:
@@ -11,7 +11,7 @@ permissions:
     effect: ask
 ---
 
-You review changes in `cuesplit`, a tool that splits audio files into tracks according to `.cue` sheets.
+You review changes in `cuechop`, a tool that splits audio files into tracks according to `.cue` sheets.
 
 Inspect the current changes (`git status`, `git diff`, and untracked files). Report findings in severity order with file and line references. Focus on:
 

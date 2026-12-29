@@ -73,13 +73,13 @@ jobs:
 
       - name: Build (Release)
         if: steps.changes.outputs.code == 'true'
-        run: dotnet build CueSplit.slnx -c Release
+        run: dotnet build CueChop.slnx -c Release
 
       # Runs the full xUnit suite, including the real-ffmpeg and real-MAC.exe
       # backend integration tests.
       - name: Test (Release)
         if: steps.changes.outputs.code == 'true'
-        run: dotnet test CueSplit.slnx -c Release --no-build
+        run: dotnet test CueChop.slnx -c Release --no-build
 
       # Includes the FLAC/MP3 ffmpeg scenarios and the APE scenario when
       # Monkey's Audio is installed.
@@ -89,5 +89,5 @@ jobs:
         run: |
           $ffmpegDir = Split-Path (Get-Command ffmpeg.exe).Source
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/UiSmoke/run-ui-smoke.ps1 `
-            -Exe src/CueSplit/bin/Release/net10.0-windows10.0.19041.0/win-x64/CueSplit.exe `
+            -Exe src/CueChop/bin/Release/net10.0-windows10.0.19041.0/win-x64/CueChop.exe `
             -FfmpegDir $ffmpegDir

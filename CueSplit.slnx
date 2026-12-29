@@ -1,9 +1,0 @@
-<Solution>
-  <Folder Name="/src/">
-    <Project Path="src/CueSplit.Core/CueSplit.Core.csproj" />
-    <Project Path="src/CueSplit/CueSplit.csproj" />
-  </Folder>
-  <Folder Name="/tests/">
-    <Project Path="tests/CueSplit.Core.Tests/CueSplit.Core.Tests.csproj" />
-  </Folder>
-</Solution>
