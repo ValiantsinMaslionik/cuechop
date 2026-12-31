@@ -2,10 +2,10 @@
     End-to-end UI smoke suite for cuechop, driven through Windows UI Automation.
 
     Usage:
-        powershell -NoProfile -ExecutionPolicy Bypass -File tests\UiSmoke\run-ui-smoke.ps1 -Exe <path\to\CueChop.exe>
+        powershell -NoProfile -ExecutionPolicy Bypass -File tests\UiSmoke\run-ui-smoke.ps1 -Exe <path\to\cuechop-gui.exe>
 
     Parameters:
-        -Exe       Full path to CueChop.exe (Debug, single-file, or Native AOT build).
+        -Exe       Full path to cuechop-gui.exe (Debug, single-file, or Native AOT build).
         -WorkDir   Temporary scratch directory (defaults to a fresh folder under %TEMP%).
         -FfmpegDir Directory with ffmpeg.exe/ffprobe.exe (used to generate MP3/FLAC fixtures and
                    verify them; scenarios needing ffmpeg are skipped when it is not found).
@@ -734,7 +734,7 @@ FILE "album.ape" APE
 # ---------- main ----------
 
 try {
-    if (-not (Test-Path $Exe)) { throw "CueChop.exe not found: $Exe" }
+    if (-not (Test-Path $Exe)) { throw "cuechop-gui.exe not found: $Exe" }
     New-Item -ItemType Directory $WorkDir | Out-Null
     # Resolve 8.3 short paths (e.g. RUNNER~1 in CI) so path assertions match the app's long paths.
     $WorkDir = (Get-Item -LiteralPath $WorkDir).FullName

@@ -11,7 +11,7 @@ Related documents:
 
 ## 1. Purpose & scope
 
-CueChop is a Windows desktop app that splits a single-file audio album (FLAC, WAV, AIFF, MP3, …) into per-track files using a `.cue` sheet.
+CueChop is a Windows desktop app plus a cross-platform command-line tool that split a single-file audio album (FLAC, WAV, AIFF, MP3, …) into per-track files using a `.cue` sheet. Both front ends run the same Core pipeline; the CLI adds no splitting logic of its own.
 
 **Hard requirements (non-negotiable invariants):**
 
@@ -25,24 +25,26 @@ CueChop is a Windows desktop app that splits a single-file audio album (FLAC, WA
 ## 2. High-level architecture
 
 ```
-┌───────────────────────────────────────────────────────────────┐
-│ src/CueChop  (WinUI 3 app, net10.0-windows10.0.19041.0)      │
-│  MainWindow.xaml(.cs)   window, options, track list, batch     │
-│  TrackItem.cs           observable row model                   │
-│  App.xaml(.cs)          launch, command-line cue paths         │
-│  Assets/cuechop.ico    app icon                               │
-└──────────────────────────────┬────────────────────────────────┘
-                               │ references
-┌──────────────────────────────▼────────────────────────────────┐
-│ src/CueChop.Core  (platform-neutral library, net10.0)         │
+┌────────────────────────────────┐  ┌────────────────────────────┐
+│ src/CueChop                    │  │ src/CueChop.Cli            │
+│  (WinUI 3 app,                 │  │  (console app, net10.0,    │
+│   net10.0-windows10.0.19041.0) │  │   cross-platform)          │
+│  MainWindow.xaml(.cs)          │  │  CueChopCli.RunAsync       │
+│  TrackItem.cs                  │  │  System.CommandLine parsing│
+│  Assets/cuechop.ico            │  │                            │
+└───────────────┬────────────────┘  └──────────────┬─────────────┘
+                │ references                       │ references
+┌───────────────▼──────────────────────────────────▼─────────────┐
+│ src/CueChop.Core  (platform-neutral library, net10.0)          │
 │  Cue model & parser    CueParser, CueSheet, CueFile, CueTrack  │
 │  Planning & naming     SplitPlanner, TrackFileNameBuilder      │
 │  Orchestration         SplitService, SplitOptions, SplitResult │
 │  Audio backends        IAudioSplitter, PCM + ffmpeg backends   │
-└──────────────────────────────┬────────────────────────────────┘
+└──────────────────────────────┬─────────────────────────────────┘
                                │ tested by
-┌──────────────────────────────▼────────────────────────────────┐
-│ tests/CueChop.Core.Tests   xUnit unit + integration tests     │
+┌──────────────────────────────▼─────────────────────────────────┐
+│ tests/CueChop.Core.Tests    xUnit unit + integration tests     │
+│ tests/CueChop.Cli.Tests     xUnit CLI tests (in-process)       │
 │ tests/UiSmoke               PowerShell UI Automation smoke     │
 └────────────────────────────────────────────────────────────────┘
 ```
@@ -51,7 +53,8 @@ CueChop is a Windows desktop app that splits a single-file audio album (FLAC, WA
 
 - `CueChop.Core` is UI-free and platform-neutral (`net10.0`). It never references WinUI, Windows App SDK, or any UI package. Everything in it must be testable without a window.
 - `CueChop` (the app) depends only on `CueChop.Core`, `Microsoft.WindowsAppSDK.WinUI`, and `Microsoft.WindowsAppSDK.DWrite`.
-- The app owns all UI, settings persistence paths, and process/Explorer launching. Core owns all audio, parsing, planning, and orchestration logic.
+- `CueChop.Cli` depends only on `CueChop.Core` and `System.CommandLine` — nothing Windows-specific.
+- The app owns all UI, settings persistence paths, and process/Explorer launching. Core owns all audio, parsing, planning, and orchestration logic. The CLI is a thin argument-to-`SplitOptions` mapping; it adds no splitting logic.
 
 ---
 
@@ -79,7 +82,11 @@ CueChop.slnx
 │   ├── App.xaml(.cs), MainWindow.xaml(.cs), TrackItem.cs, Program.cs
 │   ├── Assets/cuechop.ico, cuechop-icon.png
 │   └── Properties/PublishProfiles/Standard-win-x64.pubxml
+├── src/CueChop.Cli/                     # console host (net10.0, cross-platform)
+│   ├── CueChopCli.cs                    # RunAsync: args → SplitOptions → SplitService
+│   └── Program.cs                       # entry point, exit codes, Ctrl+C
 ├── tests/CueChop.Core.Tests/          # xUnit, per-component classes
+├── tests/CueChop.Cli.Tests/           # xUnit CLI tests (in-process)
 ├── tests/UiSmoke/run-ui-smoke.ps1      # UI Automation smoke suite
 ├── .signpath/artifact-configurations/default.xml  # SignPath signing config
 ├── docs/ARCHITECTURE.md                # this document
@@ -208,12 +215,12 @@ public interface IAudioSplitter
 - Catch-all: `CanHandle` = "the file exists". Probe asks `ffprobe` for a JSON stream description (`codec_name`, `sample_rate`, `channels`, `bits_per_sample`/`bits_per_raw_sample`, `duration`, `format_tags`, `stream_tags`).
 - Codec strategy:
   - **Re-encode to the same codec** (lossless, sample-accurate): `flac`, `alac`, `wavpack`, `tta`.
-  - **APE** (`ape`): ffmpeg decodes the segment to a temp WAV at the source bit depth (`pcm_s16le`/`pcm_s24le`/`pcm_u8`), Monkey's Audio's user-installed `MAC.exe` re-encodes it (`MAC.exe <wav> <out.ape> -c<level>`, lossless; the level is parsed from ffprobe's APE stream extradata via `ApeExtradata` — the probe requests `extradata` with `-show_data`, levels 1000/2000/3000/4000/5000; missing/malformed extradata or an unknown level fails probing pre-flight with an explanatory error instead of guessing). If ffprobe reports an unknown/unsupported APE bit depth (not 8/16/24), probing fails pre-flight with an explanatory error and the split stops rather than risking 24→16-bit truncation. `MAC.exe` writes UTF-16LE stderr so the runner is called with `Encoding.Unicode`; `ApeTagWriter` appends an APEv2 tag (mac's `-t` splits values on `|`, so tags are written directly), and verification runs like other lossless codecs. `MacLocator.Locate()` searches the app directory, PATH (process + registry), and the default install dirs (`Program Files\Monkey's Audio x64`, `Program Files\Monkey's Audio`, `Program Files (x86)\Monkey's Audio`); missing `MAC.exe` fails at probe time with install instructions (https://www.monkeysaudio.com/).
+  - **APE** (`ape`): ffmpeg decodes the segment to a temp WAV at the source bit depth (`pcm_s16le`/`pcm_s24le`/`pcm_u8`), Monkey's Audio's user-installed `MAC.exe` re-encodes it (`MAC.exe <wav> <out.ape> -c<level>`, lossless; the level is parsed from ffprobe's APE stream extradata via `ApeExtradata` — the probe requests `extradata` with `-show_data`, levels 1000/2000/3000/4000/5000; missing/malformed extradata or an unknown level fails probing pre-flight with an explanatory error instead of guessing). If ffprobe reports an unknown/unsupported APE bit depth (not 8/16/24), probing fails pre-flight with an explanatory error and the split stops rather than risking 24→16-bit truncation. `MAC.exe` writes UTF-16LE stderr so the runner is called with `Encoding.Unicode`; `ApeTagWriter` appends an APEv2 tag (mac's `-t` splits values on `|`, so tags are written directly), and verification runs like other lossless codecs. `MacLocator.Locate()` searches the app directory, PATH (process + registry), and the default install dirs (`Program Files\Monkey's Audio x64`, `Program Files\Monkey's Audio`, `Program Files (x86)\Monkey's Audio`); missing `MAC.exe` fails at probe time with install instructions (https://www.monkeysaudio.com/). Monkey's Audio has no Linux build, so APE splitting is Windows-only.
   - **Stream copy** (`-c:a copy`): `mp3`, `mp2`, `mp1`, `aac`, `ac3`, `eac3`, `opus`, `vorbis`, WMA family, `dts`, `truehd`, `mlp`. Cuts snap to frame boundaries (±1 frame expected).
   - **Rejected at probe time (pre-flight)**: codecs ffmpeg can decode but has no muxer to write back into their own container — `tak`, `shorten`, `mp4als`, Musepack (`musepack7`/`musepack8`). Splitting them would require changing the audio format, which the app never does; the probe throws an `AudioSplitException` telling the user to convert to FLAC or WAV first.
   - Unknown codecs → `AudioSplitException` (also at probe time).
 - Arguments: `-ss <start> -i <source> [-t <duration>] -map 0:a:0 -c:a <codec>`, metadata via `-metadata`, `-progress pipe:1` parsed per line (progress and `out_time*`). Always passes `-nostdin` (a closed stdin makes ffmpeg exit early).
-- `FfmpegLocator.Locate()`: searches the app directory, then `PATH` (current process `PATH` merged with the **user and machine registry `PATH`** so a stale process environment still finds tools installed later). Requires *both* `ffmpeg.exe` and `ffprobe.exe` in the same directory; `null` when missing.
+- `FfmpegLocator.Locate()`: searches the app directory, then `PATH` (current process `PATH` merged with the **user and machine registry `PATH`** — Windows only — so a stale process environment still finds tools installed later). Requires *both* `ffmpeg` and `ffprobe` in the same directory; the file names are platform-dependent (`ffmpeg.exe`/`ffprobe.exe` on Windows, extension-less `ffmpeg`/`ffprobe` on Unix); `null` when missing.
 - `IProcessRunner`/`SystemProcessRunner`: async child-process wrapper, both pipes drained concurrently, per-line stdout callback, whole-tree kill on cancellation with a 5 s drain. Redirected stdout/stderr are decoded as UTF-8 by default (ffmpeg/ffprobe emit UTF-8, not the Windows code page); a `RunAsync` overload accepts an `outputEncoding` (APE passes `Encoding.Unicode` for `MAC.exe`'s UTF-16LE output) and has a default-interface implementation that falls back to the original 4-argument method. `ProcessResult` captures stdout **as text** — never use it for binary data (verification decodes to temp WAV files instead).
 - Verification (lossless re-encodes and APE only): reports the `Verifying` stage, decodes the written output **and** the source segment to canonical PCM WAV temp files (`-c:a pcm_s16le`/`pcm_s24le`/`pcm_u8` at the source bit depth, Guid-named in `Path.GetTempPath()`, deleted in `finally`), then compares payloads via `PcmHeaderReader` + `PcmPayloadComparer`. Stream-copy codecs return `false` without decoding or reporting `Verifying`. Decode errors or mismatches fail the track.
 
@@ -251,7 +258,7 @@ Track statuses: `Queued`, `Starting…`, `Splitting…`, `Verifying…` (when th
 
 ### 5.2 Inputs & the batch queue
 
-- Opening: file picker (multi-select), drag & drop (multiple `.cue` files, or the first dropped file), or command line (`CueChop.exe a.cue b.cue …`). All flow through `OpenCueSheets(paths)`.
+- Opening: file picker (multi-select), drag & drop (multiple `.cue` files, or the first dropped file), or command line (`cuechop-gui.exe a.cue b.cue …`). All flow through `OpenCueSheets(paths)`.
 - `OpenCueSheets` loads the first sheet (`LoadSheet`), queues the rest in `_batchQueue`, and shows `BatchBar` ("N more cue sheets are queued — each splits into its own folder next to its cue", with `Clear queue`). A single-cue open clears the queue.
 - `LoadSheet` parses, repopulates the track list, resets per-run UI (only when not busy), and applies the current name template.
 - **Batch split** (`StartBatchSplitAsync`): iterates the queue, `LoadSheet`s each cue, splits into that cue's own directory with the shared template/overwrite/verify settings (pregap audio always removed), reports combined progress (`(sheetIndex + OverallFraction) / sheetCount`) and per-sheet statuses, and summarizes failures. `Open folder` is only offered after single-sheet runs (a batch has many folders).
@@ -280,13 +287,49 @@ No settings are persisted today. Future persisted settings (e.g. the name templa
 
 ### 5.7 Icon
 
-`Assets/cuechop.ico` (multi-size; source drawing `Assets/cuechop-icon.png`, also bundled as Content for the header image) is set as `<ApplicationIcon>` (exe icon) and at runtime via `AppWindow.SetIcon`. The runtime lookup tries, in order: `AppContext.BaseDirectory\Assets\cuechop.ico`, `AppContext.BaseDirectory\cuechop.ico`, exe-dir variants. This matters because single-file publish extracts bundled content (keeping its relative `Assets\` path) to `%TEMP%\.net\CueChop\<hash>\`, and `AppContext.BaseDirectory` points at the extraction root. Failure to load the icon is swallowed (cosmetic only).
+`Assets/cuechop.ico` (multi-size; source drawing `Assets/cuechop-icon.png`, also bundled as Content for the header image) is set as `<ApplicationIcon>` (exe icon) and at runtime via `AppWindow.SetIcon`. The runtime lookup tries, in order: `AppContext.BaseDirectory\Assets\cuechop.ico`, `AppContext.BaseDirectory\cuechop.ico`, exe-dir variants. This matters because single-file publish extracts bundled content (keeping its relative `Assets\` path) to `%TEMP%\.net\cuechop-gui\<hash>\` (the folder follows the assembly name), and `AppContext.BaseDirectory` points at the extraction root. Failure to load the icon is swallowed (cosmetic only).
 
 ---
 
-## 6. Key data-flow walkthroughs
+## 6. Command-line tool design
 
-### 6.1 Single split
+`src/CueChop.Cli` is a thin, cross-platform (`net10.0`) console front end built on System.CommandLine. It contains no splitting logic: it parses arguments into `SplitOptions` and runs the same `SplitService` pipeline the app uses (PCM splitter first, ffmpeg backend when located). `CueChopCli.RunAsync(args, stdout, stderr, ct)` is the testable core — the tests drive it in-process; `Program.cs` only wires the streams, exit codes, and Ctrl+C.
+
+### 6.1 Surface
+
+```
+cuechop [options] <album.cue> [more.cue ...]
+```
+
+| Option | Meaning |
+|---|---|
+| `-o, --output-dir <dir>` | write tracks to `<dir>` instead of the cue's own directory (single cue only) |
+| `-t, --template <name>` | output file name template |
+| `--overwrite` | replace existing output files instead of failing |
+| `--no-verify` | skip sample-exact integrity verification |
+| `--pregap <append\|prepend\|remove>` | pregap handling; default `remove` (matches the app UI) |
+| `--list` | dry run: print the planned track table per sheet, write nothing |
+| `-q, --quiet` | suppress per-track progress; errors and the summary still print |
+
+Exit codes: `0` success · `1` a track or the run failed · `2` usage error or `CueParseException` (message carries the 1-based line) · `130` cancelled (Ctrl+C).
+
+### 6.2 Behavior
+
+- **Streams**: the run log, per-track progress, and the `--list` table go to **stdout**; errors and diagnostics go to **stderr** (`cuechop --list a.cue > tracks.txt` works).
+- **Batch**: several cue sheets split in one run; each album writes into its own cue directory (mirrors the app's batch mode). `-o` is only valid with a single cue — using it with several cues is a usage error (exit 2).
+- **`--list`** plans each sheet and prints the track table without writing anything.
+- **Cancellation** (Ctrl+C) stops the current run and exits 130; unwritten tracks are simply not written.
+
+### 6.3 Platform notes
+
+- Compressed formats need ffmpeg on `PATH` (package-manager installs on Linux carry no `.exe` suffix; `FfmpegLocator` handles both). Plain WAV/AIFF albums work without it.
+- APE is Windows-only: `MacLocator` finds no `MAC.exe` on Linux, so APE fails pre-flight with the install message. Users convert to FLAC/WAV or use the Windows build.
+
+---
+
+## 7. Key data-flow walkthroughs
+
+### 7.1 Single split
 
 1. `OpenCueSheet(path)` → `LoadSheet`: `CueParser.ParseFile` → track list UI → default output dir (cue's directory) → `ApplyNameTemplate`.
 2. User edits options and clicks Apply → `ApplyNameTemplate` refreshes the track list file names.
@@ -294,17 +337,17 @@ No settings are persisted today. Future persisted settings (e.g. the name templa
 4. `SplitService` runs the phases in §4.3; progress updates track statuses and the bar; per-track results become `Done ✓`/`Done`/`Failed`.
 5. On success with ≥1 written track: `OpenOutputButton` appears; the status bar appends "· cuts verified sample-exact" when any track was verified.
 
-### 6.2 Verification (PCM / lossless re-encode)
+### 7.2 Verification (PCM / lossless re-encode)
 
 Write track → backend reports `Verifying` (UI status column shows `Verifying…`) → (PCM) re-read payload & compare bytes against source range, or (ffmpeg lossless) decode output + source segment to temp WAVs and compare payloads → mismatch throws `AudioSplitException` → track is `Failed`, partial output deleted → UI shows `Failed`.
 
-### 6.3 Batch
+### 7.3 Batch
 
 `OpenCueSheets([a, b, c])` → queue `[b, c]`, banner shown → `Split` → `StartBatchSplitAsync` iterates `[a, b, c]`: `LoadSheet` + split into each cue's directory, live per-sheet progress/statuses, combined failure summary → queue drained, banner hidden.
 
 ---
 
-## 7. Error handling & data-safety model
+## 8. Error handling & data-safety model
 
 - **Pre-flight (throws, nothing written):** missing cue/source, malformed cue (`CueParseException` with line number), no backend ("needs ffmpeg"), probe failures, ranges outside the audio, output = input, duplicate outputs, existing outputs (unless overwrite).
 - **Per-track (recorded, run continues):** any exception during a single track's write or verification → `SplitTrackResult(Succeeded: false, Error)`. Cancellation is the only per-track exception that propagates.
@@ -314,35 +357,55 @@ Write track → backend reports `Verifying` (UI status column shows `Verifying�
 
 ---
 
-## 8. Build & packaging
+## 9. Build & packaging
 
-### 8.1 Projects
+### 9.1 Projects
 
 - `CueChop.Core` — `net10.0`, `Nullable`, `ImplicitUsings`, `InternalsVisibleTo CueChop.Core.Tests`. No external packages.
-- `CueChop` — `net10.0-windows10.0.19041.0`, `RuntimeIdentifier win-x64`, `UseWinUI`, `WindowsPackageType=None` (unpackaged), `WindowsAppSDKSelfContained=true` (dev builds stay framework-dependent for speed; the publish profile sets `SelfContained=true`), `EnableMsixTooling` (required for `resources.pri` embedding), `<ApplicationIcon>Assets\cuechop.ico</ApplicationIcon>`, `DISABLE_XAML_GENERATED_MAIN` (custom entry point), and a `BuildNumber` property that defaults to `$(Version)`. References `Microsoft.WindowsAppSDK.WinUI` + `.DWrite` **instead of the metapackage** (the metapackage drags in unused AI/ML/Search/Widgets native payload).
+- `CueChop` — `net10.0-windows10.0.19041.0`, `RuntimeIdentifier win-x64`, `UseWinUI`, `WindowsPackageType=None` (unpackaged), `WindowsAppSDKSelfContained=true` (dev builds stay framework-dependent for speed; the publish profile sets `SelfContained=true`), `EnableMsixTooling` (required for `resources.pri` embedding), `<ApplicationIcon>Assets\cuechop.ico</ApplicationIcon>`, `DISABLE_XAML_GENERATED_MAIN` (custom entry point), assembly name `cuechop-gui`, and a `BuildNumber` property that defaults to `$(Version)`. References `Microsoft.WindowsAppSDK.WinUI` + `.DWrite` **instead of the metapackage** (the metapackage drags in unused AI/ML/Search/Widgets native payload).
+- `CueChop.Cli` — `net10.0`, `OutputType=Exe`, `AssemblyName=cuechop`, references `CueChop.Core` and `System.CommandLine` (exact version; no RID in the csproj — CI passes `-r` on the publish command line).
 - `tests/CueChop.Core.Tests` — xUnit, references Core only.
+- `tests/CueChop.Cli.Tests` — xUnit, references the CLI project; drives `CueChopCli.RunAsync` in-process.
 
-### 8.2 Publish profile
+### 9.2 Publish profiles & commands
 
-| Profile | Command | Output |
+| Target | Command | Output |
 |---|---|---|
-| `Standard-win-x64.pubxml` | `dotnet publish src/CueChop/CueChop.csproj -p:PublishProfile=Standard-win-x64` | a **single self-contained `CueChop.exe`** in `bin\publish\win-x64\` (~71 MB, compressed — bundles the .NET runtime and the Windows App SDK; no install needed). Settings: `PublishSingleFile`, `SelfContained=true`, `EnableCompressionInSingleFile=true`, `IncludeNativeLibrariesForSelfExtract` (the WASDK single-file targets enable `IncludeAllContentForSelfExtract` themselves and require it for WinUI SxS DLL redirection; `NoWarn=NETSDK1244` suppresses the legacy-mode warning until WASDK supports in-memory publishing; the bundled content and native DLLs self-extract to `%TEMP%\.net\CueChop` at launch), `WindowsAppSDKSelfContained=true`, `EnableMsixTooling=true`, symbols off, referenced-project PDBs excluded. A `ZipPublishOutput` target (`AfterTargets="Publish"`, `Compress-Archive`) writes `bin\publish\CueChop-$(BuildNumber)-win-x64.zip` containing only the exe. |
+| Windows GUI | `dotnet publish src/CueChop/CueChop.csproj -p:PublishProfile=Standard-win-x64` | a **single self-contained `cuechop-gui.exe`** in `bin\publish\win-x64\` (~71 MB, compressed — bundles the .NET runtime and the Windows App SDK; no install needed). Settings: `PublishSingleFile`, `SelfContained=true`, `EnableCompressionInSingleFile=true`, `IncludeNativeLibrariesForSelfExtract` (the WASDK single-file targets enable `IncludeAllContentForSelfExtract` themselves and require it for WinUI SxS DLL redirection; `NoWarn=NETSDK1244` suppresses the legacy-mode warning until WASDK supports in-memory publishing; the bundled content and native DLLs self-extract to `%TEMP%\.net\cuechop-gui` at launch), `WindowsAppSDKSelfContained=true`, `EnableMsixTooling=true`, symbols off, referenced-project PDBs excluded. A `ZipPublishOutput` target (`AfterTargets="Publish"`, `Compress-Archive`) writes `bin\publish\CueChop-$(BuildNumber)-win-x64-gui.zip` containing only the exe. |
+| Windows CLI | `dotnet publish src/CueChop.Cli/CueChop.Cli.csproj -c Release -r win-x64 -p:PublishSingleFile=true -p:SelfContained=true -p:EnableCompressionInSingleFile=true` | one self-contained `cuechop.exe` in `bin\Release\net10.0\win-x64\publish\` (no runtime install needed) |
+| Linux CLI | same, with `-r linux-x64` | one self-contained `cuechop` in `bin\Release\net10.0\linux-x64\publish\` (no runtime install needed) |
 
-### 8.3 Versioning
+### 9.3 Release packages
 
-Build number format **`YYMM.NN`**: last two digits of the year, two-digit month, sequential build counter within the month (starts at 01). The manually triggered **Publish** workflow computes `NN` as the number of successful non-PR-check workflow runs created this month + 1 (merge builds and previous publishes; failed runs and PR checks never consume numbers) and publishes with `-p:Version=YY.MM.NN -p:InformationalVersion=YYMM.NN -p:BuildNumber=YYMM.NN`; `IncludeSourceRevisionInInformationalVersion=false` keeps `ProductVersion` exactly `YYMM.NN` (no `+commit` suffix). The zip and the uploaded artifact are named `CueChop-YYMM.NN-win-x64`. Local publishes default `BuildNumber=$(Version)` (1.0.0).
+Every publish produces exactly three GitHub Release assets, versioned `YYMM.NN`:
 
-**Release signing**: on `main`, when the SignPath repository variables are configured (`SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG` plus secret `SIGNPATH_API_TOKEN`), the workflow uploads the exe as a workflow artifact, signs it with SignPath (`default` artifact configuration in `.signpath/artifact-configurations/default.xml`, policy in `docs/CODE_SIGNING.md`), verifies the Authenticode signature with `Get-AuthenticodeSignature`, and repacks the zip around the signed exe. Without those variables the release is published unsigned. **Release notes** always include app changes, the zip's SHA-256, first-run SmartScreen/`Unblock-File` instructions, the code signing policy link, and whether the build was signed.
+| Package | Contains | Code signing |
+|---|---|---|
+| `CueChop-YYMM.NN-win-x64-gui.zip` | `cuechop-gui.exe` — the Windows desktop app | signed via SignPath (see below) |
+| `CueChop-YYMM.NN-win-x64-cli.zip` | `cuechop.exe` — the Windows CLI | unsigned |
+| `CueChop-YYMM.NN-linux-x64.zip` | `cuechop` — the Linux CLI | unsigned |
 
-### 8.4 Supported platforms / runtime
+The Linux zip is built and zipped **on ubuntu-latest with the `zip` command** — `Compress-Archive` on Windows drops Unix permission bits, which would extract a non-executable binary.
 
-Windows 10 1809+ / 11, x64. The published exe is fully self-contained — the .NET runtime and the Windows App SDK are bundled inside, so no runtime install is needed. ffmpeg is external and required only for non-PCM sources.
+### 9.4 Versioning & CI/CD
+
+Build number format **`YYMM.NN`**: last two digits of the year, two-digit month, sequential build counter within the month (starts at 01). The manually triggered **Publish** workflow computes `NN` as the number of successful non-PR-check workflow runs created this month + 1 (merge builds and previous publishes; failed runs and PR checks never consume numbers) and publishes all three targets with `-p:Version=YY.MM.NN -p:InformationalVersion=YYMM.NN -p:BuildNumber=YYMM.NN`; `IncludeSourceRevisionInInformationalVersion=false` keeps `ProductVersion` exactly `YYMM.NN` (no `+commit` suffix). The `release` job downloads all three zips, computes their SHA-256, and creates the GitHub Release tagged `vYYMM.NN`. Local publishes default `BuildNumber=$(Version)` (1.0.0).
+
+**Release signing** (Windows GUI only): on `main`, when the SignPath repository variables are configured (`SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG` plus secret `SIGNPATH_API_TOKEN`), the workflow uploads `cuechop-gui.exe` as a workflow artifact, signs it with SignPath (`default` artifact configuration in `.signpath/artifact-configurations/default.xml`, policy in `docs/CODE_SIGNING.md`), verifies the Authenticode signature with `Get-AuthenticodeSignature`, and repacks the zip around the signed exe. Without those variables the release is published unsigned. The CLI binaries are never signed. **Release notes** always include app changes, the three zips with their SHA-256, first-run SmartScreen/`Unblock-File` instructions (Windows), Linux setup notes (ffmpeg, `chmod +x`, the APE limitation), the code signing policy link, and whether the build was signed.
+
+Other workflows: **`ci`** runs on push to `main` and dispatch — Release build + unit tests on Windows and on Linux (Linux builds only the cross-platform projects; the whole solution cannot build there because of the WinUI app); `[Trait("Category", "Integration")]` tests are excluded there. **`pr-check`** runs on every PR to `main`: Windows build + full test suite (with ffmpeg and Monkey's Audio installed) + UI smoke suite, plus a `pr-check-linux` job building the cross-platform projects and running the full suite (ffmpeg preinstalled; APE tests self-skip without `MAC.exe`).
+
+### 9.5 Supported platforms / runtime
+
+- Windows 10 1809+ / 11, x64 — GUI app and CLI. The published exes are fully self-contained: the .NET runtime and the Windows App SDK are bundled inside, so no runtime install is needed.
+- Linux x64 — CLI only (no GUI). The published binary is self-contained; ffmpeg is external and required only for non-PCM sources; APE is unsupported (no Monkey's Audio build).
 
 ---
 
-## 9. Testing strategy
+## 10. Testing strategy
 
 - **Unit tests** (`tests/CueChop.Core.Tests`, 298 tests, 0 warnings): per-component classes — `CueParserTests` (encodings, quoting, multi-`FILE`, `INDEX 00/01`, duplicates/backwards/invalid times), `CueTimeTests`, `SplitPlannerTests` (all pregap modes, collisions, extensions), `TrackFileNameBuilderTests` (tokens, sanitization, reserved names, length cap), `SplitServiceTests` (fake splitter: happy path, metadata, progress, per-track failures, cancellation, pre-flight errors, verification flags), `PcmAudioSplitterTests` (WAV PCM/float/extensible, AIFF/AIFC, odd padding, tags, verification), `FfmpegAudioSplitterTests` (argument construction, progress parsing, codec strategy, error handling, verification logic), `FfmpegLocatorTests`.
+- **CLI tests** (`tests/CueChop.Cli.Tests`): drive `CueChopCli.RunAsync` in-process — argument→`SplitOptions` mapping, defaults, `--list` output (and that it writes nothing), exit codes 0/1/2, batch and overwrite semantics, plus an in-process PCM split end-to-end (no ffmpeg needed; runs on every OS, so the Linux CI jobs cover them).
 - **Integration tests** (`FfmpegIntegrationTests`): real ffmpeg end-to-end through `SplitService` (FLAC sample-exact + verify, MP3 stream copy, mismatch detection). Every test returns immediately when `FfmpegLocator.Locate()` is `null`, so the suite stays green on machines without ffmpeg.
 - **UI smoke suite** (`tests/UiSmoke/run-ui-smoke.ps1`): PowerShell UI Automation driving the real app (`System.Windows.Automation`, elements located by `AutomationId`). Scenarios: single cue (default output folder = cue dir, template + Apply, `Done ✓` statuses, Open folder), pregap removal with exact duration checks (RIFF-chunk parsing — app-written WAVs have a `LIST INFO` chunk before `data`), multi-`FILE` sheets, batch splitting (banner, per-cue outputs, completion status), FLAC verified (`Verifying…` status observed) vs MP3 unverified, and APE verified when `MAC.exe` is installed (skipped otherwise). The script deletes its temp work dir.
   - Gotcha: the `.ps1` must stay **UTF-8 with BOM** — Windows PowerShell 5.1 otherwise misreads the non-ASCII `✓`/`—` characters.
@@ -350,19 +413,20 @@ Windows 10 1809+ / 11, x64. The published exe is fully self-contained — the .N
 
 ---
 
-## 10. Known limitations & deliberate tradeoffs
+## 11. Known limitations & deliberate tradeoffs
 
 - **Frame formats** (MP3, AAC, Opus, …) are stream-copied: cuts land on frame boundaries, so tracks can be up to ~1 frame (≈ 26 ms) long/short. They are *not* integrity-verified (`Done` without `✓`).
 - **WAV RIFF INFO cannot store album artist**; AIFF and ffmpeg-written formats can.
 - **4 GiB limit** on RIFF/WAVE and AIFF outputs; RF64 is routed to ffmpeg.
+- **APE is Windows-only**: Monkey's Audio has no Linux build, so the Linux CLI fails APE pre-flight with the install message. Users convert to FLAC/WAV or use the Windows build.
 - **PREGAP/POSTGAP commands are parsed but not applied** (they describe silence absent from the source; only `INDEX 00` audio is split by pregap mode).
-- **Batch output folders are fixed**: each queued sheet writes next to its own cue; a per-sheet override does not exist yet.
+- **Batch output folders are fixed**: each queued sheet writes next to its own cue; a per-sheet override does not exist yet. The CLI's `-o` is likewise single-cue only.
 - **Track numbers 1–99**, `INDEX` 0–99, times in whole CD frames (1/75 s).
-- **Verification adds work**: PCM verification re-reads the output; lossless ffmpeg verification runs two extra decode passes. Users can uncheck "Verify sample-exact cuts".
+- **Verification adds work**: PCM verification re-reads the output; lossless ffmpeg verification runs two extra decode passes. Users can uncheck "Verify sample-exact cuts" (CLI: `--no-verify`).
 
 ---
 
-## 11. Extension points (how to change this safely)
+## 12. Extension points (how to change this safely)
 
 - **New audio backend**: implement `IAudioSplitter`, add it to `BuildSplitters()` in `MainWindow` (and to `SplitServiceTests` fixtures). Keep `CanHandle` cheap and content-based; keep "source never modified" and partial-output cleanup.
 - **New compressed codec**: add to `ReencodeCodecs` (lossless, sample-accurate) or `CopyCodecs` (frame-oriented) in `FfmpegAudioSplitter`; extend `SplitPlanner.MapFileType` if the cue `FILE` type should map to an extension.
@@ -372,7 +436,7 @@ Windows 10 1809+ / 11, x64. The published exe is fully self-contained — the .N
 - **Verification for frame formats**: compare durations/lengths within the known ±1-frame tolerance (currently skipped entirely).
 - **New UI automation coverage**: add a scenario function to `tests/UiSmoke/run-ui-smoke.ps1`; new interactive controls must have stable `AutomationId`s (`x:Name` is enough for most WinUI controls).
 
-## 12. Appendix — stable identifiers
+## 13. Appendix — stable identifiers
 
 **Automation IDs** (used by the smoke suite): `AppIconImage`, `AppLink`, `OpenButton`, `ErrorBar`, `AlbumTitleText`, `OutputFolderBox`, `BrowseButton`, `NameTemplateBox`, `ApplyTemplateButton`, `NameTemplateHint`, `OverwriteCheck`, `VerifyCheck`, `BatchBar`, `BatchText`, `BatchClearButton`, `OpenOutputButton`, `CancelButton`, `SplitButton`, `SplitProgressBar`, `TracksList`, `StatusText`, `AppTitleBar`.
 
