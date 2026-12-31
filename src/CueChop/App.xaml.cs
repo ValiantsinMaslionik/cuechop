@@ -15,7 +15,7 @@ public partial class App : Application
     {
         MainWindow window = new();
 
-        // Allow "CueChop.exe path\to\album.cue" (drag onto the exe, Open with, shortcuts); several
+        // Allow "cuechop-gui.exe path\to\album.cue" (drag onto the exe, Open with, shortcuts); several
         // cue paths start a batch split.
         string[] cuePaths = Environment.GetCommandLineArgs()
             .Skip(1)

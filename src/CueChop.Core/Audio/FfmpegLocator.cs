@@ -2,15 +2,16 @@ using Microsoft.Win32;
 
 namespace CueChop.Core.Audio;
 
-/// <summary>Locates a user-installed <c>ffmpeg.exe</c> + <c>ffprobe.exe</c> pair (never bundled with the app).</summary>
+/// <summary>Locates a user-installed <c>ffmpeg</c> + <c>ffprobe</c> pair (never bundled with the app).</summary>
 public static class FfmpegLocator
 {
-    private const string FfmpegFileName = "ffmpeg.exe";
-    private const string FfprobeFileName = "ffprobe.exe";
+    // Windows tools carry the .exe suffix; Unix package-manager installs (apt/brew) do not.
+    private static readonly string FfmpegFileName = OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg";
+    private static readonly string FfprobeFileName = OperatingSystem.IsWindows() ? "ffprobe.exe" : "ffprobe";
 
     /// <summary>
     /// Searches the application directory and then <c>PATH</c> for the first directory that contains
-    /// both <c>ffmpeg.exe</c> and <c>ffprobe.exe</c>. The <c>PATH</c> search combines the current
+    /// both <c>ffmpeg</c> and <c>ffprobe</c>. The <c>PATH</c> search combines the current
     /// process environment with the user and machine <c>PATH</c> stored in the registry, so an
     /// ffmpeg installed after this process started is still found.
     /// </summary>

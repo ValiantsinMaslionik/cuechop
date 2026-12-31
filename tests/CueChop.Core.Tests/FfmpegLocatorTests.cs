@@ -13,16 +13,16 @@ public sealed class FfmpegLocatorTests : IDisposable
     {
         string appDir = CreateDirectory("app");
         string pathDir = CreateDirectory("path");
-        Touch(appDir, "ffmpeg.exe");
-        Touch(appDir, "ffprobe.exe");
-        Touch(pathDir, "ffmpeg.exe");
-        Touch(pathDir, "ffprobe.exe");
+        Touch(appDir, Tool("ffmpeg"));
+        Touch(appDir, Tool("ffprobe"));
+        Touch(pathDir, Tool("ffmpeg"));
+        Touch(pathDir, Tool("ffprobe"));
 
         FfmpegTools? tools = FfmpegLocator.Locate(appDir, pathDir);
 
         Assert.NotNull(tools);
-        Assert.Equal(Path.Combine(appDir, "ffmpeg.exe"), tools!.FfmpegPath, ignoreCase: true);
-        Assert.Equal(Path.Combine(appDir, "ffprobe.exe"), tools.FfprobePath, ignoreCase: true);
+        Assert.Equal(Path.Combine(appDir, Tool("ffmpeg")), tools!.FfmpegPath, ignoreCase: true);
+        Assert.Equal(Path.Combine(appDir, Tool("ffprobe")), tools.FfprobePath, ignoreCase: true);
     }
 
     [Fact]
@@ -30,14 +30,14 @@ public sealed class FfmpegLocatorTests : IDisposable
     {
         string appDir = CreateDirectory("app");
         string pathDir = CreateDirectory("path");
-        Touch(pathDir, "ffmpeg.exe");
-        Touch(pathDir, "ffprobe.exe");
+        Touch(pathDir, Tool("ffmpeg"));
+        Touch(pathDir, Tool("ffprobe"));
 
         FfmpegTools? tools = FfmpegLocator.Locate(appDir, pathDir);
 
         Assert.NotNull(tools);
-        Assert.Equal(Path.Combine(pathDir, "ffmpeg.exe"), tools!.FfmpegPath, ignoreCase: true);
-        Assert.Equal(Path.Combine(pathDir, "ffprobe.exe"), tools.FfprobePath, ignoreCase: true);
+        Assert.Equal(Path.Combine(pathDir, Tool("ffmpeg")), tools!.FfmpegPath, ignoreCase: true);
+        Assert.Equal(Path.Combine(pathDir, Tool("ffprobe")), tools.FfprobePath, ignoreCase: true);
     }
 
     [Fact]
@@ -45,15 +45,15 @@ public sealed class FfmpegLocatorTests : IDisposable
     {
         string appDir = Path.Combine(_temp.Root, "does-not-exist");
         string pathDir = CreateDirectory("path");
-        Touch(pathDir, "ffmpeg.exe");
-        Touch(pathDir, "ffprobe.exe");
+        Touch(pathDir, Tool("ffmpeg"));
+        Touch(pathDir, Tool("ffprobe"));
         string missingEntry = Path.Combine(_temp.Root, "missing-on-path");
 
         FfmpegTools? tools = FfmpegLocator.Locate(appDir, $"{missingEntry};{pathDir}");
 
         Assert.NotNull(tools);
-        Assert.Equal(Path.Combine(pathDir, "ffmpeg.exe"), tools!.FfmpegPath, ignoreCase: true);
-        Assert.Equal(Path.Combine(pathDir, "ffprobe.exe"), tools.FfprobePath, ignoreCase: true);
+        Assert.Equal(Path.Combine(pathDir, Tool("ffmpeg")), tools!.FfmpegPath, ignoreCase: true);
+        Assert.Equal(Path.Combine(pathDir, Tool("ffprobe")), tools.FfprobePath, ignoreCase: true);
     }
 
     [Fact]
@@ -61,15 +61,15 @@ public sealed class FfmpegLocatorTests : IDisposable
     {
         string appDir = CreateDirectory("app");
         string pathDir = CreateDirectory("path");
-        Touch(appDir, "ffmpeg.exe");
-        Touch(pathDir, "ffmpeg.exe");
-        Touch(pathDir, "ffprobe.exe");
+        Touch(appDir, Tool("ffmpeg"));
+        Touch(pathDir, Tool("ffmpeg"));
+        Touch(pathDir, Tool("ffprobe"));
 
         FfmpegTools? tools = FfmpegLocator.Locate(appDir, pathDir);
 
         Assert.NotNull(tools);
-        Assert.Equal(Path.Combine(pathDir, "ffmpeg.exe"), tools!.FfmpegPath, ignoreCase: true);
-        Assert.Equal(Path.Combine(pathDir, "ffprobe.exe"), tools.FfprobePath, ignoreCase: true);
+        Assert.Equal(Path.Combine(pathDir, Tool("ffmpeg")), tools!.FfmpegPath, ignoreCase: true);
+        Assert.Equal(Path.Combine(pathDir, Tool("ffprobe")), tools.FfprobePath, ignoreCase: true);
     }
 
     [Fact]
@@ -78,8 +78,8 @@ public sealed class FfmpegLocatorTests : IDisposable
         string appDir = CreateDirectory("app");
         string ffmpegDir = CreateDirectory("ffmpeg-only");
         string ffprobeDir = CreateDirectory("ffprobe-only");
-        Touch(ffmpegDir, "ffmpeg.exe");
-        Touch(ffprobeDir, "ffprobe.exe");
+        Touch(ffmpegDir, Tool("ffmpeg"));
+        Touch(ffprobeDir, Tool("ffprobe"));
 
         Assert.Null(FfmpegLocator.Locate(appDir, $"{ffmpegDir};{ffprobeDir}"));
     }
@@ -89,8 +89,8 @@ public sealed class FfmpegLocatorTests : IDisposable
     {
         string appDir = CreateDirectory("app");
         string pathDir = CreateDirectory("path");
-        Touch(appDir, "ffmpeg.exe");
-        Touch(pathDir, "ffmpeg.exe");
+        Touch(appDir, Tool("ffmpeg"));
+        Touch(pathDir, Tool("ffmpeg"));
 
         Assert.Null(FfmpegLocator.Locate(appDir, pathDir));
     }
@@ -111,14 +111,14 @@ public sealed class FfmpegLocatorTests : IDisposable
     public void Locate_CaseInsensitiveToolNames_AreFound()
     {
         string appDir = CreateDirectory("app");
-        Touch(appDir, "FFMPEG.EXE");
-        Touch(appDir, "FfProbe.Exe");
+        Touch(appDir, Tool("FFMPEG"));
+        Touch(appDir, Tool("FfProbe"));
 
         FfmpegTools? tools = FfmpegLocator.Locate(appDir, null);
 
         Assert.NotNull(tools);
-        Assert.Equal("ffmpeg.exe", Path.GetFileName(tools!.FfmpegPath), ignoreCase: true);
-        Assert.Equal("ffprobe.exe", Path.GetFileName(tools.FfprobePath), ignoreCase: true);
+        Assert.Equal(Tool("ffmpeg"), Path.GetFileName(tools!.FfmpegPath), ignoreCase: true);
+        Assert.Equal(Tool("ffprobe"), Path.GetFileName(tools.FfprobePath), ignoreCase: true);
         Assert.Equal(appDir, Path.GetDirectoryName(tools.FfmpegPath), ignoreCase: true);
         Assert.Equal(appDir, Path.GetDirectoryName(tools.FfprobePath), ignoreCase: true);
     }
@@ -128,15 +128,15 @@ public sealed class FfmpegLocatorTests : IDisposable
     {
         string appDir = CreateDirectory("app");
         string pathDir = CreateDirectory("path");
-        Touch(pathDir, "ffmpeg.exe");
-        Touch(pathDir, "ffprobe.exe");
+        Touch(pathDir, Tool("ffmpeg"));
+        Touch(pathDir, Tool("ffprobe"));
         string pathEnv = $"  \"{pathDir}\" ; ; \"\" ";
 
         FfmpegTools? tools = FfmpegLocator.Locate(appDir, pathEnv);
 
         Assert.NotNull(tools);
-        Assert.Equal(Path.Combine(pathDir, "ffmpeg.exe"), tools!.FfmpegPath, ignoreCase: true);
-        Assert.Equal(Path.Combine(pathDir, "ffprobe.exe"), tools.FfprobePath, ignoreCase: true);
+        Assert.Equal(Path.Combine(pathDir, Tool("ffmpeg")), tools!.FfmpegPath, ignoreCase: true);
+        Assert.Equal(Path.Combine(pathDir, Tool("ffprobe")), tools.FfprobePath, ignoreCase: true);
     }
 
     [Fact]
@@ -144,13 +144,13 @@ public sealed class FfmpegLocatorTests : IDisposable
     {
         string appDir = CreateDirectory("app");
         string pathDir = CreateDirectory("path");
-        Touch(pathDir, "ffmpeg.exe");
-        Touch(pathDir, "ffprobe.exe");
+        Touch(pathDir, Tool("ffmpeg"));
+        Touch(pathDir, Tool("ffprobe"));
 
         FfmpegTools? tools = FfmpegLocator.Locate("bad\0directory", $"bad\0entry;{pathDir}");
 
         Assert.NotNull(tools);
-        Assert.Equal(Path.Combine(pathDir, "ffmpeg.exe"), tools!.FfmpegPath, ignoreCase: true);
+        Assert.Equal(Path.Combine(pathDir, Tool("ffmpeg")), tools!.FfmpegPath, ignoreCase: true);
     }
 
     [Fact]
@@ -165,12 +165,35 @@ public sealed class FfmpegLocatorTests : IDisposable
         }
     }
 
+    [Fact]
+    public void Locate_OppositePlatformToolNames_ReturnsNull()
+    {
+        string appDir = CreateDirectory("app");
+
+        // The locator only accepts the current platform's naming: Windows tools carry .exe,
+        // Unix package-manager installs are extension-less.
+        if (OperatingSystem.IsWindows())
+        {
+            Touch(appDir, "ffmpeg");
+            Touch(appDir, "ffprobe");
+        }
+        else
+        {
+            Touch(appDir, "ffmpeg.exe");
+            Touch(appDir, "ffprobe.exe");
+        }
+
+        Assert.Null(FfmpegLocator.Locate(appDir, null));
+    }
+
     private string CreateDirectory(string name)
     {
         string path = Path.Combine(_temp.Root, name);
         Directory.CreateDirectory(path);
         return path;
     }
+
+    private static string Tool(string name) => OperatingSystem.IsWindows() ? name + ".exe" : name;
 
     private static void Touch(string directory, string fileName) =>
         File.WriteAllBytes(Path.Combine(directory, fileName), []);

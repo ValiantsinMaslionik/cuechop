@@ -4,11 +4,11 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 
 ## What is signed
 
-Only `CueChop.exe` inside the official release archive published on the GitHub Releases page is code-signed. Every release archive lists its SHA-256 checksum in the release notes.
+Only `cuechop-gui.exe` inside the official release archive published on the GitHub Releases page is code-signed. The command-line binaries (`cuechop.exe`, `cuechop`) ship unsigned. Every release archive lists its SHA-256 checksum in the release notes.
 
 ## Build and signing process
 
-- `CueChop.exe` is built from this repository by the `Publish` GitHub Actions workflow on a GitHub-hosted runner.
+- `cuechop-gui.exe` is built from this repository by the `Publish` GitHub Actions workflow on a GitHub-hosted runner.
 - The unsigned executable is uploaded as a workflow artifact and submitted to SignPath with the `default` artifact configuration (`.signpath/artifact-configurations/default.xml`).
 - SignPath signs it with the SignPath Foundation certificate; the signed executable is downloaded, verified with `Get-AuthenticodeSignature`, and packed into the release zip.
 - The private signing key is held in SignPath's HSM and is never stored in this repository.
@@ -31,4 +31,4 @@ The workflow signs releases automatically once these one-time external steps are
 3. Add the repository variable `SIGNPATH_ORGANIZATION_ID` and the `SIGNPATH_PROJECT_SLUG` / `SIGNPATH_SIGNING_POLICY_SLUG` variables (for example `CueChop` / `release-signing`) under **Settings → Secrets and variables → Actions**.
 4. Add the repository secret `SIGNPATH_API_TOKEN` with a SignPath API token that has submitter permission for the signing policy.
 5. Enable multi-factor authentication on the GitHub and SignPath accounts of every maintainer.
-6. Dispatch the `Publish` workflow from `main` and confirm the release exe's signature with `Get-AuthenticodeSignature CueChop.exe`.
+6. Dispatch the `Publish` workflow from `main` and confirm the release exe's signature with `Get-AuthenticodeSignature cuechop-gui.exe`.

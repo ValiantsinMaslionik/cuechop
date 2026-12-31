@@ -89,5 +89,65 @@ jobs:
         run: |
           $ffmpegDir = Split-Path (Get-Command ffmpeg.exe).Source
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/UiSmoke/run-ui-smoke.ps1 `
-            -Exe src/CueChop/bin/Release/net10.0-windows10.0.19041.0/win-x64/CueChop.exe `
+            -Exe src/CueChop/bin/Release/net10.0-windows10.0.19041.0/win-x64/cuechop-gui.exe `
             -FfmpegDir $ffmpegDir
+
+  # Optional second required check once proven: the required check on branch
+  # protection stays pr-check (the Windows job above).
+  pr-check-linux:
+    name: PR check (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Same docs-only detection as the Windows job: markdown/text-only pull
+      # requests skip the build and tests below while the job still reports
+      # success.
+      - name: Detect code changes
+        id: changes
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          $changed = @(git diff --name-only "$env:BASE_SHA...HEAD")
+          $code = @($changed | Where-Object {
+            $_ -match '^(src|tests|\.github/workflows)/' -or
+            $_ -match '\.(slnx|sln|csproj|props|targets)$' -or
+            $_ -match '(^|/)(global\.json|nuget\.config)$'
+          })
+          if ($code.Count -gt 0) {
+            "code=true" >> $env:GITHUB_OUTPUT
+            Write-Host "Code changes detected:"
+            $code | ForEach-Object { Write-Host "  $_" }
+          } else {
+            "code=false" >> $env:GITHUB_OUTPUT
+            Write-Host "No code changes detected; skipping build and tests."
+          }
+
+      - name: Set up .NET 10
+        if: steps.changes.outputs.code == 'true'
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      # The WinUI app cannot build on Linux, so only the cross-platform projects
+      # are built and tested here, and the UI smoke suite stays Windows-only.
+      - name: Build CLI (Release)
+        if: steps.changes.outputs.code == 'true'
+        run: dotnet build src/CueChop.Cli/CueChop.Cli.csproj -c Release
+
+      # Runs the full suite, including the real-ffmpeg integration tests: ffmpeg
+      # is preinstalled on the ubuntu runners, so no install step is needed. APE
+      # integration tests self-skip — MacLocator finds no MAC.exe on Linux.
+      - name: Test Core (Release)
+        if: steps.changes.outputs.code == 'true'
+        run: dotnet test tests/CueChop.Core.Tests/CueChop.Core.Tests.csproj -c Release
+
+      - name: Test CLI (Release)
+        if: steps.changes.outputs.code == 'true'
+        run: dotnet test tests/CueChop.Cli.Tests/CueChop.Cli.Tests.csproj -c Release
