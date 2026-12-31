@@ -13,6 +13,12 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
 
+    outputs:
+      # Job-level outputs: without this mapping the step's GITHUB_OUTPUT values
+      # stay local to the job and needs.version.outputs.* would be empty.
+      build: ${{ steps.version.outputs.build }}
+      version: ${{ steps.version.outputs.version }}
+
     steps:
       # Build number YYMM.NN: last two digits of the year, two-digit month, and a
       # sequential build counter for the current month. Only successful builds
