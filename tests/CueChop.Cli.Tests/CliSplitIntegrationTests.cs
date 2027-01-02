@@ -97,7 +97,7 @@ public sealed class CliSplitIntegrationTests : IDisposable
 
         Assert.Equal(0, exit);
         Assert.DoesNotContain("verifying…", stdOut);
-        Assert.DoesNotContain("done ✓", stdOut);
+        Assert.DoesNotContain("✓", stdOut);
         Assert.Contains("— done", stdOut);
         Assert.Contains("Wrote 2 of 2 tracks", stdOut);
     }
