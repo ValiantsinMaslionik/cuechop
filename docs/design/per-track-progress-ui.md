@@ -85,15 +85,15 @@ With no meaningful `OverallFraction` anymore, the UI computes it from its own ro
 
 ```csharp
 double SumFractions() => _tracks.Sum(t =>
-    t.Phase is SplitTrackPhase.Done or SplitTrackPhase.Failed ? 1.0
-    : t.Phase is SplitTrackPhase.Splitting or SplitTrackPhase.Verifying ? t.Fraction
+    t.Phase is SplitTrackPhase.Verifying or SplitTrackPhase.Done or SplitTrackPhase.Failed ? 1.0
+    : t.Phase is SplitTrackPhase.Splitting ? t.Fraction
     : 0.0);
 
 void UpdateGlobalProgress() =>
     SplitProgressBar.Value = _tracks.Count == 0 ? 0 : SumFractions() / _tracks.Count * 100;
 ```
 
-- Queued rows contribute 0; finished rows contribute 1 — the bar moves monotonically as tracks finish, whichever order they finish in.
+- Queued rows contribute 0; splitting rows their fraction; rows past the split — verifying, done, failed — contribute 1. Backends report verification without a granular fraction (`Verifying` is always 0), so counting a verifying row's write share keeps the bar from rewinding when a track moves from `Splitting` to `Verifying`. The bar moves monotonically as tracks finish, whichever order they finish in.
 - This is O(tracks) per update; with ≤ a few hundred rows and the §6 throttle, that is negligible. (If ever needed, maintain a running sum incremented on phase transitions.)
 - Batch mode composes it per sheet as in §4.
 

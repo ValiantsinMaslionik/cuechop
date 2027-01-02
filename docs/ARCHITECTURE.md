@@ -274,7 +274,7 @@ No settings are persisted today. Future persisted settings (e.g. the name templa
 ### 5.5 Threading & async model
 
 - All parsing/planning/splitting runs on the thread pool (`Task.Run(() => service.SplitAsync(...))`); the service writes tracks in parallel (§4.3), while a batch stays sheet-sequential.
-- `Progress<SplitProgress>` is created on the UI thread, so its callbacks are marshalled back to the UI thread. Each per-track report updates its own `TrackItem` row (`Phase`/`Fraction`, keyed by plan index through `_audioRows` — data-track rows are excluded); the global bar sums the rows' fractions.
+- `Progress<SplitProgress>` is created on the UI thread, so its callbacks are marshalled back to the UI thread. Each per-track report updates its own `TrackItem` row (`Phase`/`Fraction`, keyed by plan index through `_audioRows` — data-track rows are excluded); the global bar sums the rows' fractions, with rows past the split (verifying, done, failed) counting 1 so the bar never rewinds when a track moves from splitting to verifying (backends report verification without a granular fraction).
 - A single `CancellationTokenSource` (`_splitCts`) cancels the run; the Cancel button disables itself and cancels.
 - `Open folder` uses `Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true })`.
 

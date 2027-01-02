@@ -739,12 +739,15 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Sums the audio rows' progress: finished rows count 1, active rows their fraction, queued rows 0.
-    /// Data-track rows are excluded — they never run, so counting them would cap the bar below 100%.
+    /// Sums the audio rows' progress: rows past the split (verifying, done, failed) count 1,
+    /// splitting rows their fraction, queued rows 0. Backends report verification without a
+    /// granular fraction, so counting a verifying row's write share keeps the global bar from
+    /// rewinding when a track moves from Splitting to Verifying. Data-track rows are excluded —
+    /// they never run, so counting them would cap the bar below 100%.
     /// </summary>
     private double SumFractions() => _audioRows.Sum(t =>
-        t.Phase is SplitTrackPhase.Done or SplitTrackPhase.Failed ? 1.0
-        : t.Phase is SplitTrackPhase.Splitting or SplitTrackPhase.Verifying ? t.Fraction
+        t.Phase is SplitTrackPhase.Verifying or SplitTrackPhase.Done or SplitTrackPhase.Failed ? 1.0
+        : t.Phase is SplitTrackPhase.Splitting ? t.Fraction
         : 0.0);
 
     private int FinishedRowCount() => _audioRows.Count(t => t.Phase is SplitTrackPhase.Done or SplitTrackPhase.Failed);
