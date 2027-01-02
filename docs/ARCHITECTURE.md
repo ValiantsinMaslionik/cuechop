@@ -68,7 +68,7 @@ CueChop.slnx
 │   ├── SplitPlanner.cs, PlannedTrack.cs, SplitPlan.cs,
 │   │   PregapHandling.cs, TrackFileNameBuilder.cs  # planning & naming
 │   ├── SplitService.cs, SplitOptions.cs, SplitProgress.cs,
-│   │   SplitResult.cs                              # orchestration
+│   │   SplitTrackPhase.cs, SplitResult.cs          # orchestration
 │   └── Audio/
 │       ├── IAudioSplitter.cs, AudioSourceInfo.cs, TrackMetadata.cs,
 │       │   AudioSplitException.cs, AudioTags.cs
@@ -155,11 +155,11 @@ CueChop.slnx
 5. **Probe** each distinct source exactly once (`ProbeAsync`), caching `AudioSourceInfo`.
 6. **Validate ranges** against the real audio duration (negative start, start ≥ duration, end > duration all throw).
 7. **Pre-flight outputs** without touching the disk: full-path output calculations; **protected inputs** (all source files + the cue sheet, case-insensitive) can never be outputs (`InvalidOperationException`); duplicate output paths are rejected; existing outputs abort the run unless `OverwriteExisting`.
-8. **Write**: create the output directory, then per track: report progress, resolve metadata (`BuildMetadata`), split, report completion. Per-track failures are recorded as `SplitTrackResult(Succeeded: false, Error)` and the run **continues**. Cancellation throws `OperationCanceledException` (the app's UI shows "Cancelled" for unwritten tracks).
+8. **Write**: create the output directory, then write the audio tracks with **bounded parallelism** — `Parallel.ForEachAsync` at degree `Math.Clamp(MaxParallelTracks ?? AutoParallelism(), 1, 64)`, where `AutoParallelism() = clamp(ProcessorCount / 2, 1, 4)`. Each iteration reports `Splitting` progress, resolves metadata (`BuildMetadata`), splits, and reports a terminal `Done`/`Failed`; results land in distinct slots of an index-addressed array, so `SplitResult.Tracks` stays in cue order without locks. Per-track failures are recorded as `SplitTrackResult(Succeeded: false, Error)` and the run **continues**. Cancellation throws `OperationCanceledException` (the app's UI shows "Cancelled" for unwritten tracks). `MaxParallelTracks = 1` reproduces the old sequential run exactly.
 
-**`SplitOptions`** — `OutputDirectory`, `Pregap` (default `AppendToPreviousTrack`), `NameTemplate` (null → default), `OverwriteExisting`, `VerifyIntegrity` (default `true`).
+**`SplitOptions`** — `OutputDirectory`, `Pregap` (default `AppendToPreviousTrack`), `NameTemplate` (null → default), `OverwriteExisting`, `VerifyIntegrity` (default `true`), `MaxParallelTracks` (null → auto heuristic; clamped to [1, 64]).
 
-**`SplitProgress`** — `(CompletedTracks, TotalTracks, CurrentTrack, TrackFraction, Stage)` with a computed `OverallFraction` (0–1). Reported at track start and end, and per-track `TrackProgress` (`Splitting`/`Verifying` stage + stage fraction) from the backend; while `Stage` is `Verifying`, `TrackFraction` stays at 1 so the overall progress bar never moves backwards.
+**`SplitProgress`** — a **per-track** event: `(TrackIndex, TotalTracks, Track, Phase, TrackFraction, Error?, Verified?)`. `Phase` is a `SplitTrackPhase` (`Splitting`, `Verifying`, terminal `Done`/`Failed`); `TrackFraction` is 0..1 within the current phase (final value on the terminal report); `Verified` is set on the terminal `Done` report. Per track the sequence is `Splitting(0)` → throttled `Splitting` fractions → `Verifying(0..1)` → exactly one terminal `Done`/`Failed`, and no events arrive after `SplitAsync` returns. The backend-facing `TrackProgress`/`TrackProgressStage` is unchanged — a per-track forwarder maps it onto `SplitTrackPhase` and throttles reports (emit on a phase change, a ≥ 0.02 fraction step, or ≥ 250 ms; terminal reports are never throttled). There is no overall fraction: consumers aggregate per-row state (the GUI) or count printed lines (the CLI).
 
 **`SplitResult`** — one `SplitTrackResult(TrackNumber, Title, OutputPath, Succeeded, Error?, Verified?)` per audio track plus aggregates (`SucceededCount`, `FailedCount`, `Succeeded`, `Failures`). `Verified` is `true` when the track was verified sample-exact, `null` when verification was skipped/not applicable.
 
@@ -261,7 +261,7 @@ Track statuses: `Queued`, `Starting…`, `Splitting…`, `Verifying…` (when th
 - Opening: file picker (multi-select), drag & drop (multiple `.cue` files, or the first dropped file), or command line (`cuechop-gui.exe a.cue b.cue …`). All flow through `OpenCueSheets(paths)`.
 - `OpenCueSheets` loads the first sheet (`LoadSheet`), queues the rest in `_batchQueue`, and shows `BatchBar` ("N more cue sheets are queued — each splits into its own folder next to its cue", with `Clear queue`). A single-cue open clears the queue.
 - `LoadSheet` parses, repopulates the track list, resets per-run UI (only when not busy), and applies the current name template.
-- **Batch split** (`StartBatchSplitAsync`): iterates the queue, `LoadSheet`s each cue, splits into that cue's own directory with the shared template/overwrite/verify settings (pregap audio always removed), reports combined progress (`(sheetIndex + OverallFraction) / sheetCount`) and per-sheet statuses, and summarizes failures. `Open folder` is only offered after single-sheet runs (a batch has many folders).
+- **Batch split** (`StartBatchSplitAsync`): iterates the queue, `LoadSheet`s each cue, splits into that cue's own directory with the shared template/overwrite/verify settings (pregap audio always removed), reports combined progress (`(sheetIndex + sheetFraction) / sheetCount`, where `sheetFraction` is aggregated from the rows' per-track state — finished rows count 1, active rows their fraction, queued rows 0) and per-sheet statuses, and summarizes failures. `Open folder` is only offered after single-sheet runs (a batch has many folders).
 
 ### 5.3 Name template
 
@@ -273,8 +273,8 @@ No settings are persisted today. Future persisted settings (e.g. the name templa
 
 ### 5.5 Threading & async model
 
-- All parsing/planning/splitting runs on the thread pool (`Task.Run(() => service.SplitAsync(...))`).
-- `Progress<SplitProgress>` is created on the UI thread, so its callbacks are marshalled back to the UI thread.
+- All parsing/planning/splitting runs on the thread pool (`Task.Run(() => service.SplitAsync(...))`); the service writes tracks in parallel (§4.3), while a batch stays sheet-sequential.
+- `Progress<SplitProgress>` is created on the UI thread, so its callbacks are marshalled back to the UI thread. Each per-track report updates its own `TrackItem` row (`Phase`/`Fraction`, keyed by plan index through `_audioRows` — data-track rows are excluded); the global bar sums the rows' fractions, with rows past the split (verifying, done, failed) counting 1 so the bar never rewinds when a track moves from splitting to verifying (backends report verification without a granular fraction).
 - A single `CancellationTokenSource` (`_splitCts`) cancels the run; the Cancel button disables itself and cancels.
 - `Open folder` uses `Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true })`.
 
@@ -307,6 +307,7 @@ cuechop [options] <album.cue> [more.cue ...]
 | `-t, --template <name>` | output file name template |
 | `--overwrite` | replace existing output files instead of failing |
 | `--no-verify` | skip sample-exact integrity verification |
+| `--parallel <N>` | maximum number of tracks written at the same time (N ≥ 1; default an automatic value based on the processor count) |
 | `--pregap <append\|prepend\|remove>` | pregap handling; default `remove` (matches the app UI) |
 | `--list` | dry run: print the planned track table per sheet, write nothing |
 | `-q, --quiet` | suppress per-track progress; errors and the summary still print |
@@ -334,7 +335,7 @@ Exit codes: `0` success · `1` a track or the run failed · `2` usage error or `
 1. `OpenCueSheet(path)` → `LoadSheet`: `CueParser.ParseFile` → track list UI → default output dir (cue's directory) → `ApplyNameTemplate`.
 2. User edits options and clicks Apply → `ApplyNameTemplate` refreshes the track list file names.
 3. `Split` → `StartSplitAsync`: build `SplitOptions` (output dir, `RemoveGaps`, template, overwrite, verify) → `BuildSplitters()` (PCM first, ffmpeg when located) → `Task.Run(service.SplitAsync(...))`.
-4. `SplitService` runs the phases in §4.3; progress updates track statuses and the bar; per-track results become `Done ✓`/`Done`/`Failed`.
+4. `SplitService` runs the phases in §4.3, writing tracks in parallel; each per-track progress report updates its own row's status and progress bar, and the global bar sums the rows. Per-track results become `Done ✓`/`Done`/`Failed`.
 5. On success with ≥1 written track: `OpenOutputButton` appears; the status bar appends "· cuts verified sample-exact" when any track was verified.
 
 ### 7.2 Verification (PCM / lossless re-encode)
@@ -404,10 +405,10 @@ Other workflows: **`ci`** runs on push to `main` and dispatch — Release build 
 
 ## 10. Testing strategy
 
-- **Unit tests** (`tests/CueChop.Core.Tests`, 298 tests, 0 warnings): per-component classes — `CueParserTests` (encodings, quoting, multi-`FILE`, `INDEX 00/01`, duplicates/backwards/invalid times), `CueTimeTests`, `SplitPlannerTests` (all pregap modes, collisions, extensions), `TrackFileNameBuilderTests` (tokens, sanitization, reserved names, length cap), `SplitServiceTests` (fake splitter: happy path, metadata, progress, per-track failures, cancellation, pre-flight errors, verification flags), `PcmAudioSplitterTests` (WAV PCM/float/extensible, AIFF/AIFC, odd padding, tags, verification), `FfmpegAudioSplitterTests` (argument construction, progress parsing, codec strategy, error handling, verification logic), `FfmpegLocatorTests`.
-- **CLI tests** (`tests/CueChop.Cli.Tests`): drive `CueChopCli.RunAsync` in-process — argument→`SplitOptions` mapping, defaults, `--list` output (and that it writes nothing), exit codes 0/1/2, batch and overwrite semantics, plus an in-process PCM split end-to-end (no ffmpeg needed; runs on every OS, so the Linux CI jobs cover them).
+- **Unit tests** (`tests/CueChop.Core.Tests`, 359 tests, 0 warnings): per-component classes — `CueParserTests` (encodings, quoting, multi-`FILE`, `INDEX 00/01`, duplicates/backwards/invalid times), `CueTimeTests`, `SplitPlannerTests` (all pregap modes, collisions, extensions), `TrackFileNameBuilderTests` (tokens, sanitization, reserved names, length cap), `SplitServiceTests` (fake splitter: happy path, metadata, progress, per-track failures, cancellation, pre-flight errors, verification flags, plus bounded parallelism — max in-flight degree, cue-order results under inverted delays, the per-track progress contract, failure/cancellation semantics, and report throttling), `PcmAudioSplitterTests` (WAV PCM/float/extensible, AIFF/AIFC, odd padding, tags, verification), `FfmpegAudioSplitterTests` (argument construction, progress parsing, codec strategy, error handling, verification logic), `FfmpegLocatorTests`.
+- **CLI tests** (`tests/CueChop.Cli.Tests`): drive `CueChopCli.RunAsync` in-process — argument→`SplitOptions` mapping, defaults, `--list` output (and that it writes nothing), exit codes 0/1/2, `--parallel` mapping and `N < 1` usage errors, interleaved per-track phase lines, batch and overwrite semantics, plus an in-process PCM split end-to-end (no ffmpeg needed; runs on every OS, so the Linux CI jobs cover them).
 - **Integration tests** (`FfmpegIntegrationTests`): real ffmpeg end-to-end through `SplitService` (FLAC sample-exact + verify, MP3 stream copy, mismatch detection). Every test returns immediately when `FfmpegLocator.Locate()` is `null`, so the suite stays green on machines without ffmpeg.
-- **UI smoke suite** (`tests/UiSmoke/run-ui-smoke.ps1`): PowerShell UI Automation driving the real app (`System.Windows.Automation`, elements located by `AutomationId`). Scenarios: single cue (default output folder = cue dir, template + Apply, `Done ✓` statuses, Open folder), pregap removal with exact duration checks (RIFF-chunk parsing — app-written WAVs have a `LIST INFO` chunk before `data`), multi-`FILE` sheets, batch splitting (banner, per-cue outputs, completion status), FLAC verified (`Verifying…` status observed) vs MP3 unverified, and APE verified when `MAC.exe` is installed (skipped otherwise). The script deletes its temp work dir.
+- **UI smoke suite** (`tests/UiSmoke/run-ui-smoke.ps1`): PowerShell UI Automation driving the real app (`System.Windows.Automation`, elements located by `AutomationId`). Scenarios: single cue (default output folder = cue dir, template + Apply, `Done ✓` statuses, Open folder), pregap removal with exact duration checks (RIFF-chunk parsing — app-written WAVs have a `LIST INFO` chunk before `data`), multi-`FILE` sheets, batch splitting (banner, per-cue outputs, completion status), FLAC verified (`Verifying…` status observed) vs MP3 unverified, APE verified when `MAC.exe` is installed (skipped otherwise), and a parallel split (42 tracks, all rows realized) where at least one row is observed active (`Starting…`/`Splitting…`/`Verifying…`) while another already shows `Done`/`Done ✓` (rows advance independently; a warm-up run caches the row status elements, then up to 10 split attempts tolerate the racy UIA sampling of a ~200 ms run). The script deletes its temp work dir.
   - Gotcha: the `.ps1` must stay **UTF-8 with BOM** — Windows PowerShell 5.1 otherwise misreads the non-ASCII `✓`/`—` characters.
 - The smoke suite should be run against each publish target after packaging changes (Debug for fast iteration, then the published single exe).
 

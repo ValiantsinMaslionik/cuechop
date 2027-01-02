@@ -1,23 +1,24 @@
-using CueChop.Core.Audio;
-
 namespace CueChop.Core;
 
-/// <summary>Progress of a running split, reported per track.</summary>
-/// <param name="CompletedTracks">Number of tracks finished (successfully or not) before <paramref name="CurrentTrack"/>.</param>
+/// <summary>Progress of one track within a split run, reported per track.</summary>
+/// <param name="TrackIndex">0-based position in the plan — the stable row key for consumers.</param>
 /// <param name="TotalTracks">Total number of audio tracks to write.</param>
-/// <param name="CurrentTrack">Track currently being written.</param>
-/// <param name="TrackFraction">Progress of <paramref name="CurrentTrack"/> from 0 to 1 (1 while verifying).</param>
-/// <param name="Stage">Current stage of <paramref name="CurrentTrack"/>: splitting or verifying.</param>
+/// <param name="Track">The track this report is about.</param>
+/// <param name="Phase">Lifecycle phase of the track.</param>
+/// <param name="TrackFraction">
+/// Progress within the current phase from 0 to 1; the final value on <see cref="SplitTrackPhase.Done"/>
+/// and <see cref="SplitTrackPhase.Failed"/>.
+/// </param>
+/// <param name="Error">Error message when <paramref name="Phase"/> is <see cref="SplitTrackPhase.Failed"/>.</param>
+/// <param name="Verified">
+/// Set on the terminal <see cref="SplitTrackPhase.Done"/> report: <see langword="true"/> when the track was
+/// verified sample-exact, <see langword="false"/> or <see langword="null"/> when verification was skipped.
+/// </param>
 public sealed record SplitProgress(
-    int CompletedTracks,
+    int TrackIndex,
     int TotalTracks,
-    PlannedTrack CurrentTrack,
+    PlannedTrack Track,
+    SplitTrackPhase Phase,
     double TrackFraction,
-    TrackProgressStage Stage = TrackProgressStage.Splitting)
-{
-    /// <summary>Overall progress from 0 to 1.</summary>
-    public double OverallFraction =>
-        TotalTracks <= 0
-            ? 1
-            : Math.Clamp((CompletedTracks + Math.Clamp(TrackFraction, 0, 1)) / TotalTracks, 0, 1);
-}
+    string? Error = null,
+    bool? Verified = null);

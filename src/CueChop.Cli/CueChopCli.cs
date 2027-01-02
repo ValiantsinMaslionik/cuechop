@@ -41,6 +41,10 @@ internal static class CueChopCli
         {
             Description = "Skip the sample-exact integrity verification after writing each track.",
         };
+        Option<int?> parallelOption = new("--parallel")
+        {
+            Description = "Maximum number of tracks written at the same time. Defaults to an automatic value based on the processor count.",
+        };
         Option<string> pregapOption = new("--pregap")
         {
             Description = "Pregap handling: append (pregap joins the previous track), prepend (pregap joins the next track) or remove (drop pregaps).",
@@ -66,6 +70,7 @@ internal static class CueChopCli
             templateOption,
             overwriteOption,
             noVerifyOption,
+            parallelOption,
             pregapOption,
             listOption,
             quietOption,
@@ -77,11 +82,18 @@ internal static class CueChopCli
             string? outputDirectory = parseResult.GetValue(outputDirOption);
             string[] cues = parseResult.GetValue(cuesArgument) ?? [];
             string pregapValue = parseResult.GetValue(pregapOption)!;
+            int? parallel = parseResult.GetValue(parallelOption);
 
             PregapHandling? pregap = MapPregap(pregapValue);
             if (pregap is null)
             {
                 stderr.WriteLine($"Invalid value for '--pregap': '{pregapValue}'. Valid values: append, prepend, remove.");
+                return 2;
+            }
+
+            if (parallel is < 1)
+            {
+                stderr.WriteLine($"Invalid value for '--parallel': '{parallel}'. The value must be 1 or greater.");
                 return 2;
             }
 
@@ -97,6 +109,7 @@ internal static class CueChopCli
                 parseResult.GetValue(templateOption),
                 parseResult.GetValue(overwriteOption),
                 VerifyIntegrity: !parseResult.GetValue(noVerifyOption),
+                MaxParallelTracks: parallel,
                 pregap.Value,
                 parseResult.GetValue(listOption),
                 parseResult.GetValue(quietOption));
@@ -180,7 +193,8 @@ internal static class CueChopCli
                 Pregap: settings.Pregap,
                 NameTemplate: settings.NameTemplate,
                 OverwriteExisting: settings.OverwriteExisting,
-                VerifyIntegrity: settings.VerifyIntegrity);
+                VerifyIntegrity: settings.VerifyIntegrity,
+                MaxParallelTracks: settings.MaxParallelTracks);
 
             SplitResult result;
             try
@@ -267,6 +281,9 @@ internal static class CueChopCli
     /// <param name="NameTemplate">The <c>-t</c> value, or <see langword="null"/> for the default template.</param>
     /// <param name="OverwriteExisting">Whether <c>--overwrite</c> was given.</param>
     /// <param name="VerifyIntegrity">Whether verification runs (on unless <c>--no-verify</c>).</param>
+    /// <param name="MaxParallelTracks">
+    /// The <c>--parallel</c> value, or <see langword="null"/> for the automatic default.
+    /// </param>
     /// <param name="Pregap">The mapped <c>--pregap</c> mode.</param>
     /// <param name="List">Whether this is a <c>--list</c> dry run.</param>
     /// <param name="Quiet">Whether <c>-q/--quiet</c> was given.</param>
@@ -276,35 +293,48 @@ internal static class CueChopCli
         string? NameTemplate,
         bool OverwriteExisting,
         bool VerifyIntegrity,
+        int? MaxParallelTracks,
         PregapHandling Pregap,
         bool List,
         bool Quiet);
 
     /// <summary>
-    /// Prints one line when a track starts (<c>splitting…</c>) and once more when its verification
-    /// starts (<c>verifying…</c>); later progress reports for the same stage are skipped.
+    /// Prints one line whenever a track's phase changes — <c>splitting…</c>, <c>verifying…</c>,
+    /// <c>done</c> or <c>failed: …</c> — and skips repeat reports for the same phase. Tracks run in
+    /// parallel, so reports arrive on arbitrary worker threads: the last-phase state and the writes
+    /// share one lock so lines never interleave mid-line. Live lines stay plain; the final results
+    /// table carries the ✓ for verified tracks.
     /// </summary>
     private sealed class StageProgressReporter(TextWriter stdout) : IProgress<SplitProgress>
     {
-        private int _currentTrackIndex = -1;
-        private bool _verifyingPrinted;
+        private readonly Lock _lock = new();
+        private readonly Dictionary<int, SplitTrackPhase> _lastPhaseByTrack = [];
 
         public void Report(SplitProgress progress)
         {
-            if (progress.CompletedTracks != _currentTrackIndex)
+            lock (_lock)
             {
-                _currentTrackIndex = progress.CompletedTracks;
-                _verifyingPrinted = false;
-                stdout.WriteLine(FormatLine(progress, "splitting…"));
-            }
-            else if (progress.Stage == TrackProgressStage.Verifying && !_verifyingPrinted)
-            {
-                _verifyingPrinted = true;
-                stdout.WriteLine(FormatLine(progress, "verifying…"));
+                if (_lastPhaseByTrack.TryGetValue(progress.TrackIndex, out SplitTrackPhase lastPhase)
+                    && lastPhase == progress.Phase)
+                {
+                    return;
+                }
+
+                _lastPhaseByTrack[progress.TrackIndex] = progress.Phase;
+                stdout.WriteLine(FormatLine(progress, Describe(progress)));
             }
         }
 
+        private static string Describe(SplitProgress progress) => progress.Phase switch
+        {
+            SplitTrackPhase.Splitting => "splitting…",
+            SplitTrackPhase.Verifying => "verifying…",
+            SplitTrackPhase.Done => "done",
+            SplitTrackPhase.Failed => $"failed: {progress.Error}",
+            _ => progress.Phase.ToString(),
+        };
+
         private static string FormatLine(SplitProgress progress, string stage) =>
-            $"[{progress.CompletedTracks + 1:00}/{progress.TotalTracks:00}] {progress.CurrentTrack.TrackNumber:00}. {progress.CurrentTrack.Title} — {stage}";
+            $"[{progress.TrackIndex + 1:00}/{progress.TotalTracks:00}] {progress.Track.TrackNumber:00}. {progress.Track.Title} — {stage}";
     }
 }

@@ -5,7 +5,8 @@ namespace CueChop.Core;
 
 /// <summary>
 /// Orchestrates a split run: parses the cue sheet, plans tracks, picks a backend per source file,
-/// probes audio lengths, and writes each audio track while reporting progress.
+/// probes audio lengths, and writes the audio tracks with bounded parallelism while reporting
+/// per-track progress.
 /// </summary>
 public sealed class SplitService
 {
@@ -26,6 +27,8 @@ public sealed class SplitService
     /// <remarks>
     /// Setup problems (missing cue or source file, malformed cue, no suitable backend, probe failure,
     /// unreadable ranges, existing output files, unsafe output paths) throw before any track is written.
+    /// Tracks are written in parallel up to <see cref="SplitOptions.MaxParallelTracks"/> at a time;
+    /// <see cref="SplitResult.Tracks"/> stays in cue order regardless.
     /// Failures while writing an individual track are recorded in <see cref="SplitResult"/> and the run continues.
     /// Cancellation throws <see cref="OperationCanceledException"/>.
     /// Non-audio tracks (e.g. MODE1/2352 data tracks) are skipped.
@@ -159,53 +162,66 @@ public sealed class SplitService
             .GroupBy(t => t.SourceFileIndex)
             .ToDictionary(group => group.Key, group => group.Count());
 
-        var results = new List<SplitTrackResult>(tracks.Count);
-        for (int i = 0; i < tracks.Count; i++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
+        // Write the tracks with bounded parallelism. Each iteration owns a distinct result slot, so
+        // no locking is needed; results stay in cue order because the array is index-addressed.
+        int degree = Math.Clamp(options.MaxParallelTracks ?? AutoParallelism(), 1, 64);
+        var results = new SplitTrackResult?[tracks.Count];
 
-            PlannedTrack track = tracks[i];
-            string sourcePath = sourcePaths[track.SourceFileIndex];
-            IAudioSplitter splitter = splittersByFile[track.SourceFileIndex];
-            string outputPath = outputPaths[i];
-
-            progress?.Report(new SplitProgress(i, tracks.Count, track, 0));
-
-            TrackMetadata metadata = BuildMetadata(
-                sheet,
-                track,
-                tracks.Count,
-                infoByFile[track.SourceFileIndex],
-                trackCountByFile[track.SourceFileIndex]);
-
-            try
+        await Parallel.ForEachAsync(
+            Enumerable.Range(0, tracks.Count),
+            new ParallelOptions { MaxDegreeOfParallelism = degree, CancellationToken = cancellationToken },
+            async (index, ct) =>
             {
-                IProgress<TrackProgress> trackProgress = new TrackProgressForwarder(i, tracks.Count, track, progress);
-                bool verified = await splitter
-                    .SplitAsync(sourcePath, outputPath, track.Start, track.End, metadata, options.VerifyIntegrity, trackProgress, cancellationToken)
-                    .ConfigureAwait(false);
+                PlannedTrack track = tracks[index];
+                string sourcePath = sourcePaths[track.SourceFileIndex];
+                IAudioSplitter splitter = splittersByFile[track.SourceFileIndex];
+                string outputPath = outputPaths[index];
 
-                progress?.Report(new SplitProgress(i, tracks.Count, track, 1));
-                results.Add(new SplitTrackResult(
-                    track.TrackNumber,
-                    metadata.Title,
-                    outputPath,
-                    Succeeded: true,
-                    Verified: verified ? true : null));
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                progress?.Report(new SplitProgress(i, tracks.Count, track, 1));
-                results.Add(new SplitTrackResult(track.TrackNumber, track.Title, outputPath, Succeeded: false, ex.Message));
-            }
-        }
+                progress?.Report(new SplitProgress(index, tracks.Count, track, SplitTrackPhase.Splitting, 0));
 
-        return new SplitResult(results);
+                TrackMetadata metadata = BuildMetadata(
+                    sheet,
+                    track,
+                    tracks.Count,
+                    infoByFile[track.SourceFileIndex],
+                    trackCountByFile[track.SourceFileIndex]);
+
+                try
+                {
+                    IProgress<TrackProgress> trackProgress = new TrackProgressForwarder(index, tracks.Count, track, progress);
+                    bool verified = await splitter
+                        .SplitAsync(sourcePath, outputPath, track.Start, track.End, metadata, options.VerifyIntegrity, trackProgress, ct)
+                        .ConfigureAwait(false);
+
+                    progress?.Report(new SplitProgress(index, tracks.Count, track, SplitTrackPhase.Done, 1, Verified: verified ? true : null));
+                    results[index] = new SplitTrackResult(
+                        track.TrackNumber,
+                        metadata.Title,
+                        outputPath,
+                        Succeeded: true,
+                        Verified: verified ? true : null);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    progress?.Report(new SplitProgress(index, tracks.Count, track, SplitTrackPhase.Failed, 1, ex.Message));
+                    results[index] = new SplitTrackResult(track.TrackNumber, track.Title, outputPath, Succeeded: false, ex.Message);
+                }
+            });
+
+        return new SplitResult(results.Select(r => r!).ToArray());
     }
+
+    /// <summary>
+    /// Automatic parallelism heuristic: ffmpeg encode/decode and Monkey's Audio are effectively
+    /// single-threaded per process, and verification adds a second pass of CPU + disk I/O per track.
+    /// Halving the core count keeps headroom for the UI/OS; capping at 4 bounds peak memory (decoded
+    /// verify WAVs) and disk thrash. A 2-core machine gets 1 (the sequential behavior).
+    /// </summary>
+    private static int AutoParallelism() => Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
 
     private static TrackMetadata BuildMetadata(
         CueSheet sheet,
@@ -268,17 +284,41 @@ public sealed class SplitService
     private static string FormatTime(TimeSpan value) => value.ToString(@"hh\:mm\:ss\.fff", CultureInfo.InvariantCulture);
 
     private sealed class TrackProgressForwarder(
-        int completedTracks,
+        int trackIndex,
         int totalTracks,
         PlannedTrack track,
         IProgress<SplitProgress>? target) : IProgress<TrackProgress>
     {
-        public void Report(TrackProgress value) =>
-            target?.Report(new SplitProgress(
-                completedTracks,
-                totalTracks,
-                track,
-                value.Stage == TrackProgressStage.Verifying ? 1 : Math.Clamp(value.Fraction, 0, 1),
-                value.Stage));
+        private const double FractionStep = 0.02;
+        private const long EmitIntervalMs = 250;
+
+        // Throttle state is confined to one track's iteration (the forwarder is created per track),
+        // so no locking is needed. Initial state mirrors the Splitting(0) report the service already sent.
+        private SplitTrackPhase _lastPhase = SplitTrackPhase.Splitting;
+        private double _lastFraction;
+        private long _lastEmitMs = Environment.TickCount64;
+
+        public void Report(TrackProgress value)
+        {
+            SplitTrackPhase phase = value.Stage == TrackProgressStage.Verifying
+                ? SplitTrackPhase.Verifying
+                : SplitTrackPhase.Splitting;
+            double fraction = Math.Clamp(value.Fraction, 0, 1);
+            long nowMs = Environment.TickCount64;
+
+            // Emit only on a phase change, a fraction step of at least 0.02, or every 250 ms;
+            // PCM and ffmpeg progress streams are otherwise too chatty for the UI marshal.
+            if (phase == _lastPhase
+                && Math.Abs(fraction - _lastFraction) < FractionStep
+                && nowMs - _lastEmitMs < EmitIntervalMs)
+            {
+                return;
+            }
+
+            _lastPhase = phase;
+            _lastFraction = fraction;
+            _lastEmitMs = nowMs;
+            target?.Report(new SplitProgress(trackIndex, totalTracks, track, phase, fraction));
+        }
     }
 }

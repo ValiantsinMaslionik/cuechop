@@ -15,6 +15,12 @@ namespace CueChop;
 public sealed partial class MainWindow : Window
 {
     private readonly List<TrackItem> _tracks = [];
+
+    // The audio rows of _tracks in plan order. Progress reports key rows by their index in the
+    // audio-track list (data tracks such as MODE1/2352 are excluded from the plan), so progress
+    // lookups must use this list rather than _tracks.
+    private readonly List<TrackItem> _audioRows = [];
+
     private List<string> _batchQueue = [];
     private CueSheet? _sheet;
     private string? _cuePath;
@@ -231,6 +237,7 @@ public sealed partial class MainWindow : Window
         _sheet = sheet;
         _cuePath = Path.GetFullPath(path);
         _tracks.Clear();
+        _audioRows.Clear();
         TracksList.Items.Clear();
         foreach (CueFile file in sheet.Files)
         {
@@ -241,6 +248,10 @@ public sealed partial class MainWindow : Window
                     : track.Title.Trim();
                 TrackItem item = TrackItem.From(track, file.Name, title, Columns);
                 _tracks.Add(item);
+                if (track.IsAudio)
+                {
+                    _audioRows.Add(item);
+                }
 
                 // Add through Items rather than ItemsSource: CsWinRT's Native AOT support does not
                 // expose managed collections such as ObservableCollection<T> as IBindableVector.
@@ -448,6 +459,8 @@ public sealed partial class MainWindow : Window
         SplitProgressBar.Visibility = Visibility.Visible;
         foreach (TrackItem track in _tracks)
         {
+            track.Phase = null;
+            track.Fraction = 0;
             track.Status = track.IsAudio ? "Queued" : "Data track — skipped";
         }
 
@@ -496,6 +509,7 @@ public sealed partial class MainWindow : Window
                 if (track.IsAudio && track.Status is not ("Done" or "Done ✓" or "Failed"))
                 {
                     track.Status = "Cancelled";
+                    track.Phase = null;
                 }
             }
 
@@ -509,6 +523,7 @@ public sealed partial class MainWindow : Window
                 if (track.IsAudio && track.Status is not ("Done" or "Done ✓" or "Failed" or "Cancelled"))
                 {
                     track.Status = "Not written";
+                    track.Phase = null;
                 }
             }
 
@@ -577,6 +592,8 @@ public sealed partial class MainWindow : Window
                 UpdateBatchBanner();
                 foreach (TrackItem track in _tracks)
                 {
+                    track.Phase = null;
+                    track.Fraction = 0;
                     track.Status = track.IsAudio ? "Queued" : "Data track — skipped";
                 }
 
@@ -614,6 +631,7 @@ public sealed partial class MainWindow : Window
                         if (track.IsAudio && track.Status is not ("Done" or "Done ✓" or "Failed"))
                         {
                             track.Status = "Not written";
+                            track.Phase = null;
                         }
                     }
                 }
@@ -648,6 +666,7 @@ public sealed partial class MainWindow : Window
                 if (track.IsAudio && track.Status is not ("Done" or "Done ✓" or "Failed"))
                 {
                     track.Status = "Cancelled";
+                    track.Phase = null;
                 }
             }
 
@@ -674,21 +693,11 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        TrackItem? track = _tracks.FirstOrDefault(t => t.TrackNumber == progress.CurrentTrack.TrackNumber);
-        if (track is not null)
-        {
-            if (progress.Stage == TrackProgressStage.Verifying)
-            {
-                track.Status = "Verifying…";
-            }
-            else if (progress.TrackFraction < 1)
-            {
-                track.Status = progress.TrackFraction > 0 ? "Splitting…" : "Starting…";
-            }
-        }
+        UpdateRowFromProgress(progress);
 
-        SplitProgressBar.Value = (sheetIndex + progress.OverallFraction) / sheetCount * 100;
-        StatusText.Text = $"Sheet {sheetIndex + 1} of {sheetCount}: splitting track {progress.CurrentTrack.TrackNumber:00}…";
+        double sheetFraction = _audioRows.Count == 0 ? 0 : SumFractions() / _audioRows.Count;
+        SplitProgressBar.Value = (sheetIndex + sheetFraction) / sheetCount * 100;
+        StatusText.Text = $"Sheet {sheetIndex + 1} of {sheetCount} — {FinishedRowCount()} of {_audioRows.Count} tracks finished…";
     }
 
     private void OnSplitProgress(SplitProgress progress)
@@ -698,39 +707,66 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        TrackItem? track = _tracks.FirstOrDefault(t => t.TrackNumber == progress.CurrentTrack.TrackNumber);
-        if (track is not null)
+        UpdateRowFromProgress(progress);
+        UpdateGlobalProgress();
+        StatusText.Text = $"Splitting — {FinishedRowCount()} of {_audioRows.Count} tracks finished…";
+    }
+
+    /// <summary>
+    /// Applies one per-track progress report to its row. <paramref name="progress"/> keys rows by
+    /// their position in the audio-track list, so the lookup goes through <see cref="_audioRows"/>
+    /// — <see cref="_tracks"/> also holds data-track rows ("Data track — skipped") that are not
+    /// part of the plan's audio list.
+    /// </summary>
+    private void UpdateRowFromProgress(SplitProgress progress)
+    {
+        if (progress.TrackIndex < 0 || progress.TrackIndex >= _audioRows.Count)
         {
-            if (progress.Stage == TrackProgressStage.Verifying)
-            {
-                track.Status = "Verifying…";
-            }
-            else if (progress.TrackFraction < 1)
-            {
-                track.Status = progress.TrackFraction > 0 ? "Splitting…" : "Starting…";
-            }
+            return;
         }
 
-        SplitProgressBar.Value = progress.OverallFraction * 100;
-        StatusText.Text = $"Splitting track {progress.CurrentTrack.TrackNumber:00} ({progress.CompletedTracks + 1} of {progress.TotalTracks})…";
+        TrackItem track = _audioRows[progress.TrackIndex];
+        track.Fraction = progress.TrackFraction;
+        track.Phase = progress.Phase;
+        track.Status = progress.Phase switch
+        {
+            SplitTrackPhase.Splitting => progress.TrackFraction > 0 ? "Splitting…" : "Starting…",
+            SplitTrackPhase.Verifying => "Verifying…",
+            SplitTrackPhase.Done => progress.Verified == true ? "Done ✓" : "Done",
+            SplitTrackPhase.Failed => "Failed",
+            _ => track.Status,
+        };
     }
+
+    /// <summary>
+    /// Sums the audio rows' progress: rows past the split (verifying, done, failed) count 1,
+    /// splitting rows their fraction, queued rows 0. Backends report verification without a
+    /// granular fraction, so counting a verifying row's write share keeps the global bar from
+    /// rewinding when a track moves from Splitting to Verifying. Data-track rows are excluded —
+    /// they never run, so counting them would cap the bar below 100%.
+    /// </summary>
+    private double SumFractions() => _audioRows.Sum(t =>
+        t.Phase is SplitTrackPhase.Verifying or SplitTrackPhase.Done or SplitTrackPhase.Failed ? 1.0
+        : t.Phase is SplitTrackPhase.Splitting ? t.Fraction
+        : 0.0);
+
+    private int FinishedRowCount() => _audioRows.Count(t => t.Phase is SplitTrackPhase.Done or SplitTrackPhase.Failed);
+
+    private void UpdateGlobalProgress() =>
+        SplitProgressBar.Value = _audioRows.Count == 0 ? 0 : SumFractions() / _audioRows.Count * 100;
 
     private void ApplyFinalStatuses(SplitResult result)
     {
-        Dictionary<int, SplitTrackResult> byTrack = result.Tracks.ToDictionary(t => t.TrackNumber);
-        foreach (TrackItem track in _tracks)
+        // result.Tracks is in plan order (audio tracks only), so it lines up one-to-one with
+        // _audioRows. Keying rows by TrackNumber instead would break on multi-FILE sheets,
+        // where track numbers repeat across files.
+        for (int i = 0; i < result.Tracks.Count && i < _audioRows.Count; i++)
         {
-            if (!track.IsAudio)
-            {
-                continue;
-            }
-
-            if (byTrack.TryGetValue(track.TrackNumber, out SplitTrackResult? outcome))
-            {
-                track.Status = outcome.Succeeded
-                    ? (outcome.Verified == true ? "Done ✓" : "Done")
-                    : "Failed";
-            }
+            SplitTrackResult outcome = result.Tracks[i];
+            TrackItem track = _audioRows[i];
+            track.Status = outcome.Succeeded
+                ? (outcome.Verified == true ? "Done ✓" : "Done")
+                : "Failed";
         }
     }
 

@@ -10,9 +10,14 @@ namespace CueChop.Core;
 /// (PCM and lossless re-encoded formats); formats that cannot be verified (frame stream copies) are skipped.
 /// A mismatch fails the track.
 /// </param>
+/// <param name="MaxParallelTracks">
+/// Maximum number of tracks written at the same time; <see langword="null"/> (the default) uses an
+/// automatic heuristic based on the processor count. The service clamps the value to [1, 64].
+/// </param>
 public sealed record SplitOptions(
     string OutputDirectory,
     PregapHandling Pregap = PregapHandling.AppendToPreviousTrack,
     string? NameTemplate = null,
     bool OverwriteExisting = false,
-    bool VerifyIntegrity = true);
+    bool VerifyIntegrity = true,
+    int? MaxParallelTracks = null);

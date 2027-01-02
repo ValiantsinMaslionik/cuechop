@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Text;
 using CueChop.Core.Audio;
 
@@ -39,6 +40,28 @@ public class SplitServiceTests : IDisposable
             INDEX 01 04:53:00
         """;
 
+    private const string SixTrackCue = """
+        FILE "album.wav" WAVE
+          TRACK 01 AUDIO
+            TITLE "One"
+            INDEX 01 00:00:00
+          TRACK 02 AUDIO
+            TITLE "Two"
+            INDEX 01 00:01:00
+          TRACK 03 AUDIO
+            TITLE "Three"
+            INDEX 01 00:02:00
+          TRACK 04 AUDIO
+            TITLE "Four"
+            INDEX 01 00:03:00
+          TRACK 05 AUDIO
+            TITLE "Five"
+            INDEX 01 00:04:00
+          TRACK 06 AUDIO
+            TITLE "Six"
+            INDEX 01 00:05:00
+        """;
+
     [Fact]
     public async Task SplitAsync_WritesEveryTrack_ReportsProgressAndPassesMetadata()
     {
@@ -59,8 +82,10 @@ public class SplitServiceTests : IDisposable
         Assert.All(result.Tracks, t => Assert.True(File.Exists(t.OutputPath)));
         Assert.Equal(Path.GetFullPath(outDir), Path.GetDirectoryName(result.Tracks[0].OutputPath));
 
-        Assert.Equal(3, splitter.Calls.Count);
-        SplitCall first = splitter.Calls[0];
+        // Tracks are written in parallel, so the call order is not deterministic — compare in cue order.
+        List<SplitCall> calls = splitter.CallsInOrder;
+        Assert.Equal(3, calls.Count);
+        SplitCall first = calls[0];
         Assert.Equal(Path.Combine(_root, "album.wav"), first.SourcePath);
         Assert.Equal(TimeSpan.Zero, first.Start);
         Assert.Equal(CueTime.Parse("01:09:72").ToTimeSpan(), first.End);
@@ -73,28 +98,35 @@ public class SplitServiceTests : IDisposable
         Assert.Equal(1, first.Metadata.TrackNumber);
         Assert.Equal(3, first.Metadata.TrackTotal);
 
-        SplitCall second = splitter.Calls[1];
+        SplitCall second = calls[1];
         Assert.Equal(CueTime.Parse("01:09:72").ToTimeSpan(), second.Start);
         Assert.Equal(CueTime.Parse("04:53:00").ToTimeSpan(), second.End);
         Assert.Equal(2, second.Metadata.TrackNumber);
 
-        SplitCall third = splitter.Calls[2];
+        SplitCall third = calls[2];
         Assert.Null(third.End);
 
+        // Every track reports Splitting(0) first and a terminal Done(1) last; the backend's
+        // intermediate fractions (0.25/0.5/0.75) pass the throttle gate.
         Assert.NotEmpty(progress.Reports);
-        Assert.Equal(0, progress.Reports[0].OverallFraction);
-        Assert.Equal(1, progress.Reports[^1].OverallFraction);
-        Assert.Equal(2, progress.Reports[^1].CompletedTracks);
-        Assert.Equal(1, progress.Reports[^1].TrackFraction);
-        Assert.Equal(3, progress.Reports[^1].TotalTracks);
+        Assert.Equal(3, progress.Reports.Count(p => p.Phase == SplitTrackPhase.Done));
+        Assert.All(progress.Reports, p => Assert.Equal(3, p.TotalTracks));
+        Assert.All(progress.Reports, p => Assert.Equal(p.Track.TrackNumber, p.TrackIndex + 1));
 
-        for (int i = 1; i < progress.Reports.Count; i++)
+        foreach (IGrouping<int, SplitProgress> group in progress.Reports.GroupBy(p => p.TrackIndex).OrderBy(g => g.Key))
         {
-            Assert.True(progress.Reports[i].OverallFraction >= progress.Reports[i - 1].OverallFraction);
+            List<SplitProgress> reports = [.. group];
+            Assert.Equal(SplitTrackPhase.Splitting, reports[0].Phase);
+            Assert.Equal(0, reports[0].TrackFraction);
+            SplitProgress last = reports[^1];
+            Assert.Equal(SplitTrackPhase.Done, last.Phase);
+            Assert.Equal(1, last.TrackFraction);
+            Assert.True(last.Verified);
+            Assert.Null(last.Error);
         }
 
-        Assert.Contains(progress.Reports, p => p.CurrentTrack.TrackNumber == 1 && p.TrackFraction == 0.25);
-        Assert.Contains(progress.Reports, p => p.CurrentTrack.TrackNumber == 2 && p.TrackFraction == 0.5);
+        Assert.Contains(progress.Reports, p => p.TrackIndex == 0 && p.TrackFraction == 0.25);
+        Assert.Contains(progress.Reports, p => p.TrackIndex == 1 && p.TrackFraction == 0.5);
     }
 
     [Fact]
@@ -120,7 +152,7 @@ public class SplitServiceTests : IDisposable
 
         Assert.Equal(2, result.Tracks.Count);
         Assert.Equal(new[] { 1, 3 }, result.Tracks.Select(t => t.TrackNumber));
-        Assert.Equal(new[] { 1, 3 }, splitter.Calls.Select(c => c.Metadata.TrackNumber));
+        Assert.Equal(new[] { 1, 3 }, splitter.CallsInOrder.Select(c => c.Metadata.TrackNumber));
         Assert.All(splitter.Calls, c => Assert.Equal(2, c.Metadata.TrackTotal));
         Assert.False(File.Exists(Path.Combine(_root, "out", "02 - Data.wav")));
     }
@@ -184,7 +216,7 @@ public class SplitServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task SplitAsync_VerifyingStage_IsForwardedAtCompletedTrackFraction()
+    public async Task SplitAsync_VerifyingPhase_IsReportedPerTrack()
     {
         string cuePath = CreateCue("album.cue", ThreeTrackCue);
         CreateSource("album.wav");
@@ -194,16 +226,23 @@ public class SplitServiceTests : IDisposable
 
         await new SplitService([splitter]).SplitAsync(cuePath, new SplitOptions(Path.Combine(_root, "out")), progress);
 
-        List<SplitProgress> verifying = progress.Reports.Where(p => p.Stage == TrackProgressStage.Verifying).ToList();
+        List<SplitProgress> verifying = progress.Reports.Where(p => p.Phase == SplitTrackPhase.Verifying).ToList();
         Assert.Equal(3, verifying.Count);
         Assert.All(verifying, p =>
         {
-            Assert.Equal(1, p.TrackFraction);
-            Assert.Equal((p.CompletedTracks + 1d) / p.TotalTracks, p.OverallFraction, precision: 9);
+            Assert.Equal(0, p.TrackFraction);
+            Assert.Null(p.Error);
+            Assert.Null(p.Verified);
         });
-        for (int i = 1; i < progress.Reports.Count; i++)
+
+        // Per track, the Verifying report sits between the Splitting reports and the terminal Done.
+        foreach (IGrouping<int, SplitProgress> group in progress.Reports.GroupBy(p => p.TrackIndex))
         {
-            Assert.True(progress.Reports[i].OverallFraction >= progress.Reports[i - 1].OverallFraction);
+            List<SplitTrackPhase> phases = [.. group.Select(p => p.Phase)];
+            Assert.Equal(SplitTrackPhase.Splitting, phases[0]);
+            Assert.Equal(SplitTrackPhase.Done, phases[^1]);
+            Assert.Equal(1, phases.Count(p => p == SplitTrackPhase.Verifying));
+            Assert.True(phases.FindIndex(p => p == SplitTrackPhase.Verifying) > phases.FindLastIndex(p => p == SplitTrackPhase.Splitting));
         }
     }
 
@@ -234,8 +273,12 @@ public class SplitServiceTests : IDisposable
             OnSplit = _ => cts.Cancel(),
         };
 
+        // Degree 1 keeps the run deterministic: the cancel lands during the only running track.
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => new SplitService([splitter]).SplitAsync(cuePath, new SplitOptions(Path.Combine(_root, "out")), cancellationToken: cts.Token));
+            () => new SplitService([splitter]).SplitAsync(
+                cuePath,
+                new SplitOptions(Path.Combine(_root, "out"), MaxParallelTracks: 1),
+                cancellationToken: cts.Token));
 
         Assert.Single(splitter.Calls);
     }
@@ -445,12 +488,13 @@ public class SplitServiceTests : IDisposable
         SplitResult result = await new SplitService([splitter]).SplitAsync(cuePath, new SplitOptions(Path.Combine(_root, "out")));
 
         Assert.True(result.Succeeded);
-        Assert.Equal(new[] { Path.Combine(_root, "disc1.wav"), Path.Combine(_root, "disc1.wav"), Path.Combine(_root, "disc2.wav") }, splitter.Calls.Select(c => c.SourcePath));
+        List<SplitCall> calls = splitter.CallsInOrder;
+        Assert.Equal(new[] { Path.Combine(_root, "disc1.wav"), Path.Combine(_root, "disc1.wav"), Path.Combine(_root, "disc2.wav") }, calls.Select(c => c.SourcePath));
         Assert.Equal(new[] { Path.Combine(_root, "disc1.wav"), Path.Combine(_root, "disc2.wav") }, splitter.ProbedPaths);
-        Assert.Equal(TimeSpan.Zero, splitter.Calls[2].Start);
-        Assert.Equal(TimeSpan.FromSeconds(1), splitter.Calls[0].End);
-        Assert.Null(splitter.Calls[1].End);
-        Assert.Null(splitter.Calls[2].End);
+        Assert.Equal(TimeSpan.Zero, calls[2].Start);
+        Assert.Equal(TimeSpan.FromSeconds(1), calls[0].End);
+        Assert.Null(calls[1].End);
+        Assert.Null(calls[2].End);
     }
 
     [Fact]
@@ -466,8 +510,9 @@ public class SplitServiceTests : IDisposable
 
         Assert.True(result.Succeeded);
         Assert.Equal(new[] { "1 Speak to Me.wav", "2 Breathe (In the Air).wav", "3 On the Run.wav" }, result.Tracks.Select(t => Path.GetFileName(t.OutputPath)));
-        Assert.Equal(CueTime.Parse("01:07:50").ToTimeSpan(), splitter.Calls[1].Start);
-        Assert.Equal(CueTime.Parse("01:07:50").ToTimeSpan(), splitter.Calls[0].End);
+        List<SplitCall> calls = splitter.CallsInOrder;
+        Assert.Equal(CueTime.Parse("01:07:50").ToTimeSpan(), calls[1].Start);
+        Assert.Equal(CueTime.Parse("01:07:50").ToTimeSpan(), calls[0].End);
     }
 
     [Fact]
@@ -546,7 +591,8 @@ public class SplitServiceTests : IDisposable
         Assert.True(result.Succeeded);
         Assert.Equal(2, splitter.Calls.Count);
 
-        TrackMetadata first = splitter.Calls[0].Metadata;
+        List<SplitCall> calls = splitter.CallsInOrder;
+        TrackMetadata first = calls[0].Metadata;
         Assert.Equal("Cue Title", first.Title);
         Assert.Equal("Source Artist", first.Performer);
         Assert.Equal("Source Album", first.Album);
@@ -555,7 +601,7 @@ public class SplitServiceTests : IDisposable
         Assert.Equal("1999", first.Date);
 
         // The source has multiple tracks, so its TITLE tag cannot name individual tracks.
-        TrackMetadata second = splitter.Calls[1].Metadata;
+        TrackMetadata second = calls[1].Metadata;
         Assert.Equal("Track 02", second.Title);
         Assert.Equal("Source Album", second.Album);
     }
@@ -634,6 +680,192 @@ public class SplitServiceTests : IDisposable
         Assert.Equal("Original Title", metadata.Title);
         Assert.Equal("Original Artist", metadata.Performer);
         Assert.Equal("Original Title", result.Tracks[0].Title);
+    }
+
+    [Fact]
+    public async Task SplitAsync_MaxParallelTracks_RunsTracksConcurrentlyUpToTheDegree()
+    {
+        string cuePath = CreateCue("album.cue", SixTrackCue);
+        CreateSource("album.wav");
+        const int degree = 3;
+        TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConcurrencyProbeSplitter splitter = new(TimeSpan.FromMilliseconds(10), gate);
+
+        Task<SplitResult> run = new SplitService([splitter]).SplitAsync(
+            cuePath,
+            new SplitOptions(Path.Combine(_root, "out"), MaxParallelTracks: degree));
+
+        // All degree workers must be inside SplitAsync at the same time, gated on the shared task.
+        await WaitUntilAsync(() => splitter.Entered >= degree);
+        Assert.Equal(degree, splitter.MaxInFlight);
+
+        gate.SetResult();
+        SplitResult result = await run;
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(6, result.Tracks.Count);
+        Assert.Equal(degree, splitter.MaxInFlight);
+    }
+
+    [Fact]
+    public async Task SplitAsync_MaxParallelTracksOne_RunsStrictlySequentially()
+    {
+        string cuePath = CreateCue("album.cue", ThreeTrackCue);
+        CreateSource("album.wav");
+        ConcurrencyProbeSplitter splitter = new(TimeSpan.FromMilliseconds(20));
+
+        SplitResult result = await new SplitService([splitter]).SplitAsync(
+            cuePath,
+            new SplitOptions(Path.Combine(_root, "out"), MaxParallelTracks: 1));
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(3, result.Tracks.Count);
+        Assert.Equal(1, splitter.MaxInFlight);
+    }
+
+    [Fact]
+    public async Task SplitAsync_InvertedFinishOrder_ResultsStayInCueOrder()
+    {
+        string cuePath = CreateCue("album.cue", ThreeTrackCue);
+        CreateSource("album.wav");
+        InvertedDelaySplitter splitter = new(TimeSpan.FromMilliseconds(50));
+
+        SplitResult result = await new SplitService([splitter]).SplitAsync(
+            cuePath,
+            new SplitOptions(Path.Combine(_root, "out"), MaxParallelTracks: 3));
+
+        // The last track finished first; the results must still be in cue order.
+        Assert.Equal(new[] { 3, 2, 1 }, splitter.CompletionOrder);
+        Assert.Equal(new[] { 1, 2, 3 }, result.Tracks.Select(t => t.TrackNumber));
+        Assert.Equal(
+            new[] { "01 - Speak to Me.wav", "02 - Breathe (In the Air).wav", "03 - On the Run.wav" },
+            result.Tracks.Select(t => Path.GetFileName(t.OutputPath)));
+    }
+
+    [Fact]
+    public async Task SplitAsync_ProgressContract_EmitsPerTrackSequenceWithOneTerminalReport()
+    {
+        string cuePath = CreateCue("album.cue", ThreeTrackCue);
+        CreateSource("album.wav");
+        FakeSplitter splitter = new(TimeSpan.FromSeconds(400)) { ReportVerifying = true };
+        RecordingProgress<SplitProgress> progress = new();
+
+        SplitResult result = await new SplitService([splitter]).SplitAsync(
+            cuePath,
+            new SplitOptions(Path.Combine(_root, "out"), MaxParallelTracks: 3),
+            progress);
+
+        Assert.True(result.Succeeded);
+
+        // TrackIndex is the stable 0-based row key and matches the plan position.
+        Assert.All(progress.Reports, p => Assert.Equal(p.Track.TrackNumber, p.TrackIndex + 1));
+
+        // Every track emits Splitting first and exactly one terminal Done last; no events after the run.
+        foreach (IGrouping<int, SplitProgress> group in progress.Reports.GroupBy(p => p.TrackIndex).OrderBy(g => g.Key))
+        {
+            List<SplitProgress> reports = [.. group];
+            List<SplitTrackPhase> phases = [.. reports.Select(p => p.Phase)];
+            Assert.Equal(SplitTrackPhase.Splitting, phases[0]);
+            Assert.Equal(0, reports[0].TrackFraction);
+            Assert.Equal(SplitTrackPhase.Done, phases[^1]);
+            Assert.Equal(1, phases.Count(p => p is SplitTrackPhase.Done or SplitTrackPhase.Failed));
+            Assert.Equal(1, reports[^1].TrackFraction);
+            Assert.True(reports[^1].Verified);
+
+            // Phase order is monotone: all Splitting, then all Verifying, then the terminal Done.
+            int lastSplitting = phases.FindLastIndex(p => p == SplitTrackPhase.Splitting);
+            int firstVerifying = phases.FindIndex(p => p == SplitTrackPhase.Verifying);
+            Assert.True(firstVerifying > lastSplitting);
+            Assert.All(reports.Where(p => p.Phase == SplitTrackPhase.Verifying), p => Assert.Equal(0, p.TrackFraction));
+        }
+    }
+
+    [Fact]
+    public async Task SplitAsync_TrackFailsUnderParallelism_OthersCompleteAndOrderPreserved()
+    {
+        string cuePath = CreateCue("album.cue", SixTrackCue);
+        CreateSource("album.wav");
+        FakeSplitter splitter = new(TimeSpan.FromSeconds(400))
+        {
+            FailOnTrack = trackNumber => trackNumber == 3 ? new AudioSplitException("boom on track 3") : null,
+        };
+        RecordingProgress<SplitProgress> progress = new();
+
+        SplitResult result = await new SplitService([splitter]).SplitAsync(
+            cuePath,
+            new SplitOptions(Path.Combine(_root, "out"), MaxParallelTracks: 3),
+            progress);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(5, result.SucceededCount);
+        Assert.Equal(1, result.FailedCount);
+        Assert.Equal(new[] { 1, 2, 3, 4, 5, 6 }, result.Tracks.Select(t => t.TrackNumber));
+
+        SplitTrackResult failed = Assert.Single(result.Failures);
+        Assert.Equal(3, failed.TrackNumber);
+        Assert.Equal("boom on track 3", failed.Error);
+        Assert.Null(failed.Verified);
+
+        SplitProgress failedReport = Assert.Single(progress.Reports, p => p.Phase == SplitTrackPhase.Failed);
+        Assert.Equal(2, failedReport.TrackIndex);
+        Assert.Equal("boom on track 3", failedReport.Error);
+        Assert.Equal(1, failedReport.TrackFraction);
+        Assert.Equal(5, progress.Reports.Count(p => p.Phase == SplitTrackPhase.Done));
+    }
+
+    [Fact]
+    public async Task SplitAsync_CancelledMidRun_ThrowsAndQueuedTracksNeverStart()
+    {
+        string cuePath = CreateCue("album.cue", SixTrackCue);
+        CreateSource("album.wav");
+        const int degree = 2;
+        TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConcurrencyProbeSplitter splitter = new(TimeSpan.FromMilliseconds(10), gate);
+        using CancellationTokenSource cts = new();
+
+        Task<SplitResult> run = new SplitService([splitter]).SplitAsync(
+            cuePath,
+            new SplitOptions(Path.Combine(_root, "out"), MaxParallelTracks: degree),
+            cancellationToken: cts.Token);
+
+        await WaitUntilAsync(() => splitter.Entered >= degree);
+        cts.Cancel();
+        gate.SetResult();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+
+        // Only the in-flight workers ran; the queued tracks never reached the splitter.
+        Assert.Equal(degree, splitter.Entered);
+    }
+
+    [Fact]
+    public async Task SplitAsync_ThrottleGate_SwallowsSubGateFractionSteps()
+    {
+        string cuePath = CreateCue("album.cue", ThreeTrackCue);
+        CreateSource("album.wav");
+        FakeSplitter splitter = new(TimeSpan.FromSeconds(400)) { TinySteps = true };
+        RecordingProgress<SplitProgress> progress = new();
+
+        await new SplitService([splitter]).SplitAsync(
+            cuePath,
+            new SplitOptions(Path.Combine(_root, "out"), MaxParallelTracks: 1),
+            progress);
+
+        // Each track emits 19 sub-gate steps (0.001..0.019) that must all be swallowed; only the
+        // service's Splitting(0), the backend's final Splitting(1) (a ≥0.02 step) and the terminal
+        // Done(1) reach the consumer. Phase changes always pass — covered by the Verifying tests.
+        Assert.Equal(9, progress.Reports.Count);
+        foreach (IGrouping<int, SplitProgress> group in progress.Reports.GroupBy(p => p.TrackIndex))
+        {
+            List<SplitProgress> reports = [.. group];
+            Assert.Equal(3, reports.Count);
+            Assert.Equal(SplitTrackPhase.Splitting, reports[0].Phase);
+            Assert.Equal(0, reports[0].TrackFraction);
+            Assert.Equal(SplitTrackPhase.Splitting, reports[1].Phase);
+            Assert.Equal(1, reports[1].TrackFraction);
+            Assert.Equal(SplitTrackPhase.Done, reports[2].Phase);
+            Assert.Equal(1, reports[2].TrackFraction);
+        }
     }
 
     [Fact]
@@ -811,6 +1043,20 @@ public class SplitServiceTests : IDisposable
         throw new InvalidOperationException($"No data chunk in '{path}'.");
     }
 
+    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 10_000)
+    {
+        Stopwatch stopwatch = Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (stopwatch.ElapsedMilliseconds > timeoutMs)
+            {
+                throw new TimeoutException("Condition was not met in time.");
+            }
+
+            await Task.Delay(10);
+        }
+    }
+
     private string CreateCue(string fileName, string content)
     {
         string path = Path.Combine(_root, fileName);
@@ -822,9 +1068,28 @@ public class SplitServiceTests : IDisposable
 
     private sealed class RecordingProgress<T> : IProgress<T>
     {
-        public List<T> Reports { get; } = [];
+        private readonly object _sync = new();
+        private readonly List<T> _reports = [];
 
-        public void Report(T value) => Reports.Add(value);
+        /// <summary>Snapshot of the reports received so far.</summary>
+        public List<T> Reports
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return [.. _reports];
+                }
+            }
+        }
+
+        public void Report(T value)
+        {
+            lock (_sync)
+            {
+                _reports.Add(value);
+            }
+        }
     }
 
     private sealed record SplitCall(
@@ -838,6 +1103,9 @@ public class SplitServiceTests : IDisposable
 
     private sealed class FakeSplitter(TimeSpan duration) : IAudioSplitter
     {
+        private readonly object _sync = new();
+        private readonly List<SplitCall> _calls = [];
+
         public Func<string, bool> CanHandleFunc { get; init; } = _ => true;
 
         public Func<string, AudioSourceInfo>? ProbeFunc { get; init; }
@@ -852,9 +1120,34 @@ public class SplitServiceTests : IDisposable
         /// <summary>When set, reports the verifying stage after the split fraction reaches 0.75.</summary>
         public bool ReportVerifying { get; init; }
 
+        /// <summary>When set, reports 19 sub-gate fraction steps (0.001..0.019) instead of 0.25/0.5/0.75.</summary>
+        public bool TinySteps { get; init; }
+
         public List<string> ProbedPaths { get; } = [];
 
-        public List<SplitCall> Calls { get; } = [];
+        /// <summary>Calls in arrival order; only safe to read after the run finished.</summary>
+        public List<SplitCall> Calls
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return [.. _calls];
+                }
+            }
+        }
+
+        /// <summary>Calls ordered by cue track number — the deterministic view under parallelism.</summary>
+        public List<SplitCall> CallsInOrder
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return [.. _calls.OrderBy(c => c.Metadata.TrackNumber)];
+                }
+            }
+        }
 
         public bool CanHandle(string filePath) => CanHandleFunc(filePath);
 
@@ -897,11 +1190,27 @@ public class SplitServiceTests : IDisposable
             }
 
             SplitCall call = new(sourcePath, outputPath, start, end, metadata, verifyIntegrity, values);
-            Calls.Add(call);
+            lock (_sync)
+            {
+                _calls.Add(call);
+            }
 
-            Report(0.25);
-            Report(0.5);
-            Report(0.75);
+            if (TinySteps)
+            {
+                // 19 sub-gate steps (all within 0.02 of the initial 0): the throttle must swallow them.
+                for (double step = 0.001; step < 0.02; step += 0.001)
+                {
+                    Report(step);
+                }
+            }
+            else
+            {
+                Report(0.25);
+                Report(0.5);
+                Report(0.75);
+            }
+
+            Report(1);
             if (ReportVerifying)
             {
                 progress?.Report(new TrackProgress(TrackProgressStage.Verifying, 0));
@@ -919,8 +1228,132 @@ public class SplitServiceTests : IDisposable
 
             Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
             File.WriteAllText(outputPath, "track");
-            Report(1);
             return Task.FromResult(VerifyResult ?? verifyIntegrity);
+        }
+    }
+
+    /// <summary>Fake that records the maximum number of concurrent <see cref="SplitAsync"/> calls, optionally gating each call on a shared task.</summary>
+    private sealed class ConcurrencyProbeSplitter(TimeSpan delay, TaskCompletionSource? gate = null) : IAudioSplitter
+    {
+        private readonly object _sync = new();
+        private int _inFlight;
+        private int _maxInFlight;
+        private int _entered;
+
+        public int Entered => Volatile.Read(ref _entered);
+
+        public int MaxInFlight => Volatile.Read(ref _maxInFlight);
+
+        public bool CanHandle(string filePath) => true;
+
+        public Task<AudioSourceInfo> ProbeAsync(string filePath, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(new AudioSourceInfo(
+                Path.GetFullPath(filePath),
+                400 * 44100,
+                44100,
+                2,
+                16,
+                "pcm_s16le"));
+        }
+
+        public async Task<bool> SplitAsync(
+            string sourcePath,
+            string outputPath,
+            TimeSpan start,
+            TimeSpan? end,
+            TrackMetadata metadata,
+            bool verifyIntegrity = true,
+            IProgress<TrackProgress>? progress = null,
+            CancellationToken cancellationToken = default)
+        {
+            lock (_sync)
+            {
+                _entered++;
+                _inFlight++;
+                _maxInFlight = Math.Max(_maxInFlight, _inFlight);
+            }
+
+            try
+            {
+                if (gate is not null)
+                {
+                    await gate.Task.WaitAsync(cancellationToken);
+                }
+                else
+                {
+                    await Task.Delay(delay, cancellationToken);
+                }
+
+                Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+                await File.WriteAllTextAsync(outputPath, "track", cancellationToken);
+                return true;
+            }
+            finally
+            {
+                lock (_sync)
+                {
+                    _inFlight--;
+                }
+            }
+        }
+    }
+
+    /// <summary>Fake whose later tracks finish first, to prove results stay in cue order.</summary>
+    private sealed class InvertedDelaySplitter(TimeSpan step) : IAudioSplitter
+    {
+        private readonly object _sync = new();
+        private readonly List<int> _completionOrder = [];
+
+        /// <summary>Track numbers in the order their <see cref="SplitAsync"/> calls finished.</summary>
+        public List<int> CompletionOrder
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return [.. _completionOrder];
+                }
+            }
+        }
+
+        public bool CanHandle(string filePath) => true;
+
+        public Task<AudioSourceInfo> ProbeAsync(string filePath, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(new AudioSourceInfo(
+                Path.GetFullPath(filePath),
+                400 * 44100,
+                44100,
+                2,
+                16,
+                "pcm_s16le"));
+        }
+
+        public async Task<bool> SplitAsync(
+            string sourcePath,
+            string outputPath,
+            TimeSpan start,
+            TimeSpan? end,
+            TrackMetadata metadata,
+            bool verifyIntegrity = true,
+            IProgress<TrackProgress>? progress = null,
+            CancellationToken cancellationToken = default)
+        {
+            // Track 1 waits the longest, the last track finishes first.
+            await Task.Delay(TimeSpan.FromTicks(step.Ticks * (metadata.TrackTotal - metadata.TrackNumber + 1)), cancellationToken);
+
+            Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+            await File.WriteAllTextAsync(outputPath, "track", cancellationToken);
+
+            lock (_sync)
+            {
+                _completionOrder.Add(metadata.TrackNumber);
+            }
+
+            return true;
         }
     }
 }

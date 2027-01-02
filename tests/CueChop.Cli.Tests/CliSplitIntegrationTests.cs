@@ -28,9 +28,46 @@ public sealed class CliSplitIntegrationTests : IDisposable
         Assert.Contains("[01/02] 01. First — splitting…", stdOut);
         Assert.Contains("[01/02] 01. First — verifying…", stdOut);
         Assert.Contains("[02/02] 02. Second — splitting…", stdOut);
-        Assert.Contains("[01/02] 01. First — done ✓", stdOut);
-        Assert.Contains("[02/02] 02. Second — done ✓", stdOut);
+
+        // Live phase lines stay plain; the final results table carries the ✓ for verified tracks.
+        Assert.Contains("[01/02] 01. First — done", stdOut);
+        Assert.Contains("[02/02] 02. Second — done", stdOut);
+        Assert.Contains("— done ✓", stdOut);
         Assert.Contains($"Wrote 2 of 2 tracks to {Path.GetFullPath(dir)}", stdOut);
+    }
+
+    [Fact]
+    public async Task Split_MultiTrack_PrintsPhaseChangeLinesPerTrack()
+    {
+        string dir = TestFixtures.CreateAlbum(_temp.Root, "album");
+        string cue = Path.Combine(dir, "album.cue");
+
+        (int exit, string stdOut, _) = await TestFixtures.RunCliAsync([cue]);
+
+        Assert.Equal(0, exit);
+
+        // Tracks are written in parallel, so the live lines interleave across tracks; each track
+        // still prints exactly one splitting…, one verifying… and one plain done line, and the
+        // results table adds one ✓ line per verified track.
+        string[] lines = stdOut.Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
+        Assert.Equal(2, lines.Count(line => line.Contains("— splitting…", StringComparison.Ordinal)));
+        Assert.Equal(2, lines.Count(line => line.Contains("— verifying…", StringComparison.Ordinal)));
+        Assert.Equal(2, lines.Count(line => line.EndsWith("— done", StringComparison.Ordinal)));
+        Assert.Equal(2, lines.Count(line => line.EndsWith("— done ✓", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task Parallel_ValidValue_SplitsSuccessfully()
+    {
+        string dir = TestFixtures.CreateAlbum(_temp.Root, "album");
+        string cue = Path.Combine(dir, "album.cue");
+
+        (int exit, string stdOut, _) = await TestFixtures.RunCliAsync(["--parallel", "2", cue]);
+
+        Assert.Equal(0, exit);
+        Assert.True(File.Exists(Path.Combine(dir, "01 - First.wav")));
+        Assert.True(File.Exists(Path.Combine(dir, "02 - Second.wav")));
+        Assert.Contains("Wrote 2 of 2 tracks", stdOut);
     }
 
     [Fact]
