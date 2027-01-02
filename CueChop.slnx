@@ -7,5 +7,6 @@
   <Folder Name="/tests/">
     <Project Path="tests/CueChop.Core.Tests/CueChop.Core.Tests.csproj" />
     <Project Path="tests/CueChop.Cli.Tests/CueChop.Cli.Tests.csproj" />
+    <Project Path="tests/CueChop.Tests/CueChop.Tests.csproj" />
   </Folder>
 </Solution>
