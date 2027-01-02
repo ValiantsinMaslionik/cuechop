@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace CueChop.Cli.Tests;
 
 /// <summary>
@@ -93,6 +95,21 @@ public sealed class CliRunnerTests : IDisposable
 
         Assert.Equal(2, exit);
         Assert.Contains("append, prepend, remove", stdErr);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task Parallel_BelowOne_UsageError(int value)
+    {
+        string dir = TestFixtures.CreateAlbum(_temp.Root, "album");
+
+        (int exit, _, string stdErr) = await TestFixtures.RunCliAsync(
+            ["--list", "--parallel", value.ToString(CultureInfo.InvariantCulture), Path.Combine(dir, "album.cue")]);
+
+        Assert.Equal(2, exit);
+        Assert.Contains("--parallel", stdErr);
+        Assert.Contains("1 or greater", stdErr);
     }
 
     [Fact]

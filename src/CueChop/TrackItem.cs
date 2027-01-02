@@ -10,6 +10,8 @@ public sealed class TrackItem : INotifyPropertyChanged
 {
     private string _status = string.Empty;
     private string _fileName = string.Empty;
+    private SplitTrackPhase? _phase;
+    private double _fraction;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -61,6 +63,49 @@ public sealed class TrackItem : INotifyPropertyChanged
     }
 
     public Visibility StatusVisibility => Status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+
+    /// <summary>Live phase of this row during a split run; null when idle, queued, or finished.</summary>
+    public SplitTrackPhase? Phase
+    {
+        get => _phase;
+        set
+        {
+            if (_phase == value)
+            {
+                return;
+            }
+
+            _phase = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Phase)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ProgressVisibility)));
+        }
+    }
+
+    /// <summary>0..1 progress within the current phase; drives the row's progress bar.</summary>
+    public double Fraction
+    {
+        get => _fraction;
+        set
+        {
+            if (_fraction == value)
+            {
+                return;
+            }
+
+            _fraction = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Fraction)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RowProgressPercent)));
+        }
+    }
+
+    /// <summary>The row's progress bar shows only while the track is actively being written or verified.</summary>
+    public Visibility ProgressVisibility =>
+        Phase is SplitTrackPhase.Splitting or SplitTrackPhase.Verifying
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+    /// <summary>The row's progress bar value (0..100).</summary>
+    public double RowProgressPercent => Fraction * 100;
 
     public static TrackItem From(CueTrack track, string sourceFile, string fileName, TrackListColumns columns)
     {

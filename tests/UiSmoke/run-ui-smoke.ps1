@@ -21,6 +21,10 @@
            verified sample-exact, MP3 stream copy unverified.
         6. APE format (when Monkey's Audio is installed): lossless re-encode with MAC.exe shows
            verified sample-exact statuses.
+        7. Parallel split: during a multi-track PCM split (42 tracks), at least one row shows an
+           active status (Splitting…/Verifying…) while another row already shows Done — rows
+           advance independently. Row statuses are sampled from cached UIA elements across up
+           to 10 split attempts; UIA sampling of a fast run is racy.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
@@ -731,6 +735,124 @@ FILE "album.ape" APE
     }
 }
 
+# ---------- scenario 7: rows advance independently (parallel split) ----------
+
+function Scenario-ParallelRowProgress([string]$root) {
+    New-Item -ItemType Directory $root | Out-Null
+    # 42 tracks of 2-second tones in one source file. The whole track list fits in
+    # the realized (visible) ListView rows, so every row's status is observable, and
+    # the parallel run's per-track work (a few ms each) keeps rows advancing
+    # independently for the whole ~200 ms run. UIA reads of row statuses cost
+    # 100-700 ms while the run keeps the UI thread busy, so the row elements are
+    # cached once and re-read cheaply, and the check is retried across attempts.
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $segments = @()
+    for ($i = 1; $i -le 42; $i++) {
+        $segments += @{ Duration = 2.0; Frequency = (300 + 10 * $i); Amplitude = 0.3 }
+    }
+    New-ToneWav (Join-Path $root 'album.wav') $segments
+    $sw.Stop()
+    Write-Output "fixture: 42 tracks x 2s in $($sw.ElapsedMilliseconds) ms"
+    $cue = Join-Path $root 'album.cue'
+    $lines = @('TITLE "Parallel Album"', 'FILE "album.wav" WAVE')
+    for ($i = 1; $i -le 42; $i++) {
+        $sec = 2 * ($i - 1)
+        $lines += "  TRACK $('{0:D2}' -f $i) AUDIO", "    TITLE `"Tone $i`"", "    INDEX 01 $([math]::Floor($sec / 60)):$('{0:D2}' -f ($sec % 60)):00"
+    }
+    $lines -join "`r`n" | Set-Content -Encoding utf8 $cue
+
+    Write-Output "--- Scenario 7: rows advance independently (parallel split) ---"
+    $proc = Start-App @("`"$cue`"")
+    try {
+        $split = Find-ById $proc.Id 'SplitButton' 60
+        $null = Wait-Until { $split.Current.IsEnabled } 30 'Split enabled'
+
+        # Retries write over the previous attempt's outputs.
+        $overwrite = Find-ById $proc.Id 'OverwriteCheck' 10
+        $toggle = $overwrite.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        if ($toggle.Current.ToggleState -ne 'On') { $toggle.Toggle() }
+
+        $activeStatuses = @('Starting…', 'Splitting…', 'Verifying…')
+        $doneStatuses = @('Done', 'Done ✓')
+
+        # Warm-up run: realizes the rows with a visible status so the row status
+        # elements can be found by name and cached for the observation attempts.
+        Invoke-Element $split
+        $null = Wait-Until { $split.Current.IsEnabled } 60 'warm-up run to finish'
+        Start-Sleep -Milliseconds 300
+
+        $textCond = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+        $statusNames = $activeStatuses + $doneStatuses + @('Queued', 'Failed')
+        $rows = @()
+        foreach ($w in Get-AppWindows $proc.Id) {
+            $found = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $textCond)
+            for ($i = 0; $i -lt $found.Count; $i++) {
+                $el = $found.Item($i)
+                if ($el.Current.Name -in $statusNames) { $rows += $el }
+            }
+        }
+        if ($rows.Count -lt 4) { throw "Expected at least 4 realized row status elements, found $($rows.Count)" }
+        # Spread the cache across the realized rows: coexistence can appear between
+        # any two rows, and each row's status flips within a few ms per track.
+        $idx = @(0, [int]($rows.Count * 0.25), [int]($rows.Count * 0.5), [int]($rows.Count * 0.75), ($rows.Count - 1)) | Sort-Object -Unique
+        $cached = @($idx | ForEach-Object { $rows[$_] })
+
+        $observed = $false
+        for ($attempt = 1; $attempt -le 10 -and -not $observed; $attempt++) {
+            # Before re-clicking, wait for the previous run to end — the Split
+            # button re-enables exactly when the run finishes, a stable signal
+            # (row statuses are virtualized, so counting them is not reliable).
+            if ($attempt -gt 1) {
+                $null = Wait-Until { $split.Current.IsEnabled } 60 'previous run to finish'
+            }
+
+            Invoke-Element $split
+            # The busy state disables the Split button for the whole run, so
+            # seeing it disabled (fast poll) gives a stable "run started" signal.
+            # A single IsEnabled read around the run boundaries can be stale, so
+            # remember the observation instead of re-reading it after the loop.
+            $startDeadline = (Get-Date).AddSeconds(10)
+            $runStarted = $false
+            while ((Get-Date) -lt $startDeadline) {
+                if (-not $split.Current.IsEnabled) { $runStarted = $true; break }
+                Start-Sleep -Milliseconds 10
+            }
+            if (-not $runStarted) { throw "Split click did not start the run" }
+
+            # Poll the cached rows without sleeping: the check passes as soon as one
+            # poll sees a row active (Starting…/Splitting…/Verifying…) while another
+            # is finished (Done/Done ✓) — rows advancing independently. The run only
+            # lasts a few hundred ms, so a 3-second deadline bounds a miss.
+            $deadline = (Get-Date).AddSeconds(3)
+            while ((Get-Date) -lt $deadline) {
+                $names = @()
+                foreach ($el in $cached) {
+                    try { $names += $el.Current.Name } catch { $names += '<unavailable>' }
+                }
+                $active = @($names | Where-Object { $_ -in $activeStatuses })
+                $finished = @($names | Where-Object { $_ -in $doneStatuses })
+                if ($active.Count -ge 1 -and $finished.Count -ge 1) {
+                    $observed = $true
+                    break
+                }
+            }
+        }
+        if (-not $observed) {
+            throw "No two rows were seen in different phases during 10 parallel split attempts"
+        }
+        Write-Output "PASS rows advance independently: one row active while another finished"
+
+        # Every track is staged and committed only after its write (and, with
+        # verification on, its sample-exact check) succeeds — 42 files on disk
+        # means all 42 tracks were written and verified.
+        Wait-SplitDone $proc.Id 42 $root '* - Tone*.wav'
+        Write-Output "PASS all 42 tracks written and verified sample-exact"
+    }
+    finally {
+        Stop-App $proc
+    }
+}
+
 # ---------- main ----------
 
 try {
@@ -746,6 +868,7 @@ try {
     Scenario-Batch (Join-Path $WorkDir 'batch')
     Scenario-FfmpegFormats (Join-Path $WorkDir 'ffmpeg')
     Scenario-ApeFormat (Join-Path $WorkDir 'ape')
+    Scenario-ParallelRowProgress (Join-Path $WorkDir 'parallel')
 
     Write-Output "ALL UI SMOKE CHECKS PASSED"
 }
